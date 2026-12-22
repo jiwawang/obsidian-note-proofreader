@@ -1,8 +1,10 @@
 import { requestUrl } from "obsidian";
-import { buildChatBody, chatURL, ChatBody, modelsURL, parseModelList, readChatReply, rejectsResponseFormat, withoutResponseFormat } from "./chat";
+import { buildChatBody, chatURL, ChatBody, describeHttpError, modelsURL, parseModelList, readChatReply, rejectsResponseFormat, withoutResponseFormat } from "./chat";
+import type { Progress } from "./engines/types";
 import { t } from "./i18n";
-import { PROMPT_LAYOUT, ReviewError, ReviewInput, ReviewResult } from "./prompt";
+import { buildAgentPrompts, claimLines, PROMPT_LAYOUT, ReviewError, ReviewInput, ReviewResult } from "./prompt";
 import type { ProofreaderSettings } from "./settings";
+import { callTool, READ_SOURCE_TOOL, SEARCH_TOOL } from "./tools";
 
 /**
  * Same job as reviewPassage, over any OpenAI-compatible chat/completions endpoint
@@ -25,7 +27,75 @@ export async function reviewPassageOpenAI(
 	return readChatReply(res.status, res.text, input);
 }
 
-async function post(url: string, apiKey: string, body: ChatBody) {
+interface ToolCall {
+	id: string;
+	function: { name: string; arguments: string };
+}
+interface AssistantMessage {
+	role: "assistant";
+	content?: string | null;
+	tool_calls?: ToolCall[];
+}
+
+const TOOLS = [SEARCH_TOOL, READ_SOURCE_TOOL].map(({ name, description, parameters }) => ({ type: "function", function: { name, description, parameters } }));
+
+/** More rounds than a passage should ever need; stops a model that keeps searching. */
+const MAX_ROUNDS = 16;
+
+/**
+ * Checks the passage against sources: the model searches reference libraries and opens pages
+ * with the plugin's tools until it has its answer.
+ */
+export async function reviewWithSources(settings: ProofreaderSettings, apiKey: string, input: ReviewInput, progress: Progress, signal: AbortSignal): Promise<ReviewResult> {
+	const url = chatURL(settings.openaiBaseURL);
+	const { system, user } = buildAgentPrompts(input, true, READ_SOURCE_TOOL.name, true);
+	const messages: unknown[] = [
+		{ role: "system", content: system },
+		{ role: "user", content: user },
+	];
+	for (let round = 1; ; round++) {
+		// On the last round there is nothing left but to answer with what it has.
+		const last = round === MAX_ROUNDS;
+		const res = await post(url, apiKey, { model: settings.openaiModel, messages, temperature: 0.2, tools: TOOLS, tool_choice: last ? "none" : "auto" });
+		if (signal.aborted) throw new ReviewError(t().cancelled);
+		if (res.status === 400 && /tool|function/i.test(res.text)) throw new ReviewError(t().noTools(settings.openaiModel));
+		if (res.status >= 400) throw new ReviewError(describeHttpError(res.status, res.text));
+		let message: AssistantMessage | undefined;
+		try {
+			message = (JSON.parse(res.text) as { choices?: Array<{ message?: AssistantMessage }> }).choices?.[0]?.message;
+		} catch {
+			throw new ReviewError(t().notJson);
+		}
+		const claims = claimLines(message?.content ?? "");
+		if (claims.length) progress.claims(claims);
+		if (!message?.tool_calls?.length) {
+			// Some models stop after listing the claims; tell them to go on.
+			if (claims.length && !message?.content?.includes("{") && !last) {
+				messages.push(message, { role: "user", content: "Go on: search, open the sources, then give the final answer." });
+				continue;
+			}
+			progress.step({ id: "write", kind: "write", state: "active" });
+			return readChatReply(res.status, res.text, input);
+		}
+		// Sent back exactly as received: some providers attach data to it that they need to see again.
+		messages.push(message);
+		const replies = await Promise.all(
+			message.tool_calls.map(async (call) => {
+				let args: Record<string, unknown> = {};
+				try {
+					args = JSON.parse(call.function.arguments) as Record<string, unknown>;
+				} catch {
+					// Reported to the model below as a missing argument.
+				}
+				return { role: "tool", tool_call_id: call.id, content: (await callTool(call.function.name, args, progress)).text };
+			}),
+		);
+		messages.push(...replies);
+		if (signal.aborted) throw new ReviewError(t().cancelled);
+	}
+}
+
+async function post(url: string, apiKey: string, body: ChatBody | Record<string, unknown>) {
 	try {
 		return await requestUrl({
 			url,

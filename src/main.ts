@@ -1,22 +1,47 @@
-import { Editor, getLanguage, MarkdownFileInfo, MarkdownView, Menu, MenuItem, Notice, Plugin } from "obsidian";
+import { Editor, getLanguage, MarkdownFileInfo, MarkdownView, Menu, MenuItem, normalizePath, Notice, Plugin, TFile } from "obsidian";
 import { Transaction } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { animateRevision, clearPending, flashChecked, isAnimating, markPending, proofreaderExtension, showFeedback } from "./animation";
-import { reviewPassage } from "./claude";
-import { keepOuterWhitespace, ReviewError, ReviewInput, ReviewResult } from "./prompt";
-import { reviewPassageOpenAI } from "./openai";
-import { applyPermanentMark, computeHunks, joinRevised } from "./diff";
+import { animateRevision, cardState, ClaimMark, clearPending, flashChecked, isAnimating, markClaims, markPending, proofreaderExtension, setCardHidden, showCard } from "./animation";
+import { ReviewCard } from "./card";
+import { ModelCatalog } from "./catalog";
+import { listClaudeModels, reviewPassage } from "./claude";
+import { HarnessRegistry, harness } from "./engines/registry";
+import { Effort, EngineId, fitEffort, Progress } from "./engines/types";
+import { findQuote } from "./evidence/match";
+import { highlightPdf } from "./evidence/pdf";
+import { checkClaims, confirmed, QuoteCheck } from "./evidence/verify";
+import { Claim, keepOuterWhitespace, ReviewError, ReviewInput, ReviewResult, Source } from "./prompt";
+import { listModels, reviewPassageOpenAI, reviewWithSources } from "./openai";
+import { applyPermanentMark, computeHunks, Hunk, joinRevised, mapOffset } from "./diff";
 import { setLanguage, t } from "./i18n";
-import { ExtraRequirementsModal } from "./modal";
+import { CheckModal, PictureModal } from "./modal";
 import { DEFAULT_PARAMS } from "./params";
-import { DEFAULT_SETTINGS, keySecretOf, keySlot, ProofreaderSettings, ProofreaderSettingTab } from "./settings";
+import { closePicker, modelButton } from "./picker";
+import { apiProviderName, DEFAULT_SETTINGS, keySecretOf, keySlot, ProofreaderSettings, ProofreaderSettingTab } from "./settings";
 import { adoptShared, clearShared, writeShared } from "./shared";
 
 const HIGHLIGHT_CLASSES = ["np-hl-gray", "np-hl-blue", "np-hl-theme"];
 
+/** Long enough for a thorough check at high effort; after this something is stuck. */
+const TIME_LIMIT = 8 * 60_000;
+
+/** The model that will do the next check. */
+export interface Choice {
+	engine: EngineId;
+	engineName: string;
+	model: string;
+	modelLabel: string;
+	/** Null when the model has no effort setting. */
+	effort: Effort | null;
+}
+
 export default class NoteProofreaderPlugin extends Plugin {
 	declare settings: ProofreaderSettings;
-	private jobs = new Map<EditorView, AbortController>();
+	readonly registry = new HarnessRegistry((id) => this.settings.appPaths[id] ?? "");
+	readonly catalog = new ModelCatalog(this.app, () => this.settings);
+	private choiceListeners = new Set<() => void>();
+	private cards = new WeakMap<HTMLElement, ReviewCard>();
+	private jobs = new Map<EditorView, { controller: AbortController; done: Promise<void> }>();
 	private altTapAt = 0;
 	private altAlone = false;
 
@@ -26,6 +51,18 @@ export default class NoteProofreaderPlugin extends Plugin {
 		this.applyHighlightColor();
 		this.addSettingTab(new ProofreaderSettingTab(this.app, this));
 		this.registerEditorExtension(proofreaderExtension);
+		this.register(this.registry.onChange(() => this.choiceChanged()));
+		this.register(closePicker);
+
+		// The model in use and how much of the plan is spent, always one click away.
+		const status = this.addStatusBarItem();
+		status.addClass("np-status");
+		this.register(modelButton(this, status));
+		// Ask the installed apps once Obsidian has settled, so startup isn't slowed.
+		this.app.workspace.onLayoutReady(() => {
+			const timer = window.setTimeout(() => void this.registry.refresh(), 2500);
+			this.register(() => window.clearTimeout(timer));
+		});
 
 		this.addCommand({
 			id: "review",
@@ -61,7 +98,17 @@ export default class NoteProofreaderPlugin extends Plugin {
 				const cm = cmOf(editor);
 				const job = cm && this.jobs.get(cm);
 				if (!job) return false;
-				if (!checking) job.abort();
+				if (!checking) job.controller.abort();
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "show-last-result",
+			name: t().cmdShowCard,
+			editorCheckCallback: (checking, editor) => {
+				const cm = cmOf(editor);
+				if (!cm || !cardState(cm)?.hidden) return false;
+				if (!checking) this.reopenCard(cm);
 				return true;
 			},
 		});
@@ -117,7 +164,7 @@ export default class NoteProofreaderPlugin extends Plugin {
 	}
 
 	onunload() {
-		for (const job of this.jobs.values()) job.abort();
+		for (const job of this.jobs.values()) job.controller.abort();
 		document.body.classList.remove(...HIGHLIGHT_CLASSES);
 	}
 
@@ -182,8 +229,90 @@ export default class NoteProofreaderPlugin extends Plugin {
 		void this.run(view.editor, view, "");
 	}
 
+	// ---------- which model ----------
+
+	/** The user's pick; until there is one, the first thing that works. */
+	choice(): Choice {
+		const s = this.settings;
+		let engine = s.engine;
+		if (!engine) engine = this.hasApiKey() ? "api" : (this.registry.all().find((i) => i.status === "ready")?.id ?? "codex");
+		if (engine === "api") {
+			const claude = s.provider === "anthropic";
+			const model = claude ? s.model : s.openaiModel;
+			return { engine, engineName: apiProviderName(s), model, modelLabel: model || t().noModel, effort: claude && !model.includes("haiku") ? s.effort : null };
+		}
+		const { models } = this.registry.get(engine);
+		const wanted = s.appModels[engine];
+		const model = models.find((m) => m.id === wanted) ?? (wanted && !models.length ? undefined : (models.find((m) => m.isDefault) ?? models[0]));
+		const name = harness(engine).name;
+		return {
+			engine,
+			engineName: name,
+			model: model?.id ?? wanted ?? "",
+			modelLabel: model?.label ?? wanted ?? name,
+			effort: fitEffort(s.appEfforts[engine] ?? "medium", model),
+		};
+	}
+
+	async choose(pick: { engine: EngineId; model?: string; effort?: Effort }) {
+		const s = this.settings;
+		s.engine = pick.engine;
+		if (pick.engine === "api") {
+			if (pick.model !== undefined && s.provider === "anthropic") s.model = pick.model;
+			else if (pick.model !== undefined) s.openaiModel = pick.model;
+			if (pick.effort) s.effort = pick.effort;
+		} else {
+			if (pick.model) s.appModels = { ...s.appModels, [pick.engine]: pick.model };
+			if (pick.effort) s.appEfforts = { ...s.appEfforts, [pick.engine]: pick.effort };
+		}
+		this.choiceChanged();
+		await this.saveSettings();
+	}
+
+	onChoiceChange(fn: () => void): () => void {
+		this.choiceListeners.add(fn);
+		return () => void this.choiceListeners.delete(fn);
+	}
+
+	choiceChanged() {
+		for (const fn of [...this.choiceListeners]) fn();
+	}
+
+	private apiKey(): string {
+		const id = keySecretOf(this.settings);
+		return id ? (this.app.secretStorage.getSecret(id) ?? "") : "";
+	}
+
+	hasApiKey = () => !!this.apiKey();
+	apiName = () => apiProviderName(this.settings);
+
+	/** Asks the API provider for its models, which proves the address and key work and costs nothing. Returns the problem, or "". */
+	async testApi(): Promise<string> {
+		const s = this.settings;
+		try {
+			if (s.provider === "anthropic") await listClaudeModels(this.apiKey(), s.baseURL.trim());
+			else {
+				const models = await listModels(s.openaiBaseURL, this.apiKey());
+				if (s.openaiModel && models.length && !models.includes(s.openaiModel)) return t().modelNotListed(s.openaiModel);
+			}
+			return "";
+		} catch (e) {
+			return e instanceof Error ? e.message : String(e);
+		}
+	}
+
+	openSettings() {
+		// Obsidian doesn't type the settings window, but plugins have always opened it this way.
+		const { setting } = this.app as unknown as { setting?: { open(): void; openTabById(id: string): void } };
+		setting?.open();
+		setting?.openTabById(this.manifest.id);
+		void this.registry.refreshIfStale();
+	}
+
+	// ---------- checking a passage ----------
+
 	private async askAndRun(editor: Editor, ctx: MarkdownView | MarkdownFileInfo) {
-		const extra = await new ExtraRequirementsModal(this.app, this.settings.lastExtra).ask();
+		const extra = await new CheckModal(this, editor.getSelection()).ask();
 		if (extra === null) return;
 		if (extra !== this.settings.lastExtra) {
 			this.settings.lastExtra = extra;
@@ -198,77 +327,233 @@ export default class NoteProofreaderPlugin extends Plugin {
 			new Notice(t().unsupportedEditor);
 			return;
 		}
+		const { from, to, empty } = cm.state.selection.main;
+		if (!empty) await this.check(cm, ctx.file?.basename ?? "", from, to, extra);
+	}
+
+	/** Why a check can't start with the current choice, or "". */
+	private async problem(): Promise<string> {
+		const { engine } = this.choice();
+		if (engine === "api") {
+			if (!this.apiKey()) return t().needKey(this.manifest.name);
+			const { provider, openaiBaseURL, openaiModel } = this.settings;
+			return provider === "openai" && (!openaiBaseURL || !openaiModel) ? t().needEndpoint(this.manifest.name) : "";
+		}
+		if (this.registry.get(engine).status !== "ready") await this.registry.refresh();
+		// With nothing picked yet, another app may turn out to be the one that's ready.
+		const now = this.choice();
+		if (now.engine === "api") return this.problem();
+		const { name } = harness(now.engine);
+		const { status, error } = this.registry.get(now.engine);
+		if (status === "ready") return "";
+		if (!this.settings.engine) return t().needEngine(this.manifest.name);
+		return status === "signed-out" ? t().notReady(name) : status === "missing" ? t().notReady(name) : `${t().appFailed(name)} ${error ?? ""}`;
+	}
+
+	private async check(cm: EditorView, noteTitle: string, from: number, to: number, extra: string) {
 		if (this.jobs.has(cm) || isAnimating(cm)) {
 			new Notice(t().busy);
 			return;
 		}
-		const secretId = keySecretOf(this.settings);
-		const apiKey = secretId ? this.app.secretStorage.getSecret(secretId) : null;
-		if (!apiKey) {
-			new Notice(t().needKey(this.manifest.name));
-			return;
-		}
-		if (this.settings.provider === "openai" && (!this.settings.openaiBaseURL || !this.settings.openaiModel)) {
-			new Notice(t().needEndpoint(this.manifest.name));
-			return;
-		}
-
-		const sel = cm.state.selection.main;
-		if (sel.empty) return;
-		const { from, to } = sel;
 		const doc = cm.state.doc.toString();
 		const original = doc.slice(from, to);
 		if (!original.trim()) return;
 
 		const controller = new AbortController();
-		this.jobs.set(cm, controller);
+		const { signal } = controller;
+		let finished!: () => void;
+		this.jobs.set(cm, { controller, done: new Promise((resolve) => (finished = resolve)) });
+		const endJob = () => {
+			this.jobs.delete(cm);
+			finished();
+		};
+		const problem = await this.problem();
+		if (problem) {
+			endJob();
+			new Notice(problem, 8000);
+			return;
+		}
+
+		const { pdfHighlights, findSources, figures, charts } = this.settings;
+		const rerun = async () => {
+			const at = cardState(cm);
+			if (!at) return;
+			const running = this.jobs.get(cm);
+			running?.controller.abort();
+			await running?.done;
+			await this.check(cm, noteTitle, at.from, at.to, extra);
+		};
+		const card = new ReviewCard({
+			modelButton: (parent) => modelButton(this, parent, () => ({ label: this.jobs.has(cm) ? t().restart : t().checkAgain, run: () => void rerun() })),
+			stop: () => controller.abort(),
+			rerun: () => void rerun(),
+			close: () => {
+				controller.abort();
+				this.closeCard(cm);
+			},
+			pointAt: (claim) => {
+				if (claim) cm.dom.dataset.npClaim = String(claim);
+				else delete cm.dom.dataset.npClaim;
+			},
+			enlarge: (picture, caption) => new PictureModal(this, picture, caption).open(),
+			pdfHighlights,
+			saveHighlight: (source, check, claim) => this.saveHighlight(source, check, claim),
+		});
+		this.forgetCard(cm);
+		this.cards.set(card.el, card);
+		showCard(cm, from, to, card.el);
 		markPending(cm, from, to);
+		// The selection has done its job, and its colour would hide the underlines.
+		const { main } = cm.state.selection;
+		if (main.from === from && main.to === to) cm.dispatch({ selection: { anchor: to } });
+
+		/** Underlines claims, found in the original passage; `hunks` say how it has changed since. */
+		const underline = (at: number, claims: Array<{ text: string; status: string }>, hunks: Hunk[]) => {
+			const marks = claims.map((c, i): ClaimMark | null => {
+				const start = original.indexOf(c.text);
+				const found = start >= 0 ? { start, end: start + c.text.length } : findQuote(original, c.text);
+				return found && { from: at + mapOffset(hunks, found.start, 1), to: at + mapOffset(hunks, found.end, -1), claim: i + 1, status: c.status };
+			});
+			markClaims(cm, marks.filter((m) => m !== null));
+		};
+		const progress: Progress = {
+			claims: (texts) => {
+				if (signal.aborted) return;
+				card.setClaims(texts);
+				const now = cardState(cm);
+				if (now?.el === card.el && cm.state.doc.sliceString(now.from, now.to) === original) {
+					underline(now.from, texts.map((text) => ({ text, status: "open" })), [{ type: "keep", text: original }]);
+				}
+			},
+			step: (step) => card.step(step),
+			usage: (windows) => {
+				const { engine } = this.choice();
+				if (engine !== "api") this.registry.setUsage(engine, windows);
+			},
+		};
 
 		let result: ReviewResult;
+		const limit = window.setTimeout(() => controller.abort("timeout"), TIME_LIMIT);
 		try {
-			const input: ReviewInput = {
-				noteTitle: ctx.file?.basename ?? "",
-				doc,
-				from,
-				to,
-				contextChars: this.settings.contextChars,
-				extra,
-				customRules: this.settings.customPrompt,
-			};
-			result =
-				this.settings.provider === "openai"
-					? await reviewPassageOpenAI(this.settings, apiKey, input, controller.signal)
-					: await reviewPassage(this.settings, apiKey, input, controller.signal);
+			const input: ReviewInput = { noteTitle, doc, from, to, contextChars: this.settings.contextChars, extra, customRules: this.settings.customPrompt, figures, charts };
+			result = await this.ask(input, findSources, progress, signal);
 		} catch (e) {
-			new Notice(e instanceof ReviewError ? e.message : t().failed(String(e)), 8000);
+			const mine = cardState(cm)?.el === card.el;
+			if (mine) markClaims(cm, []);
+			if (signal.aborted && signal.reason !== "timeout") {
+				if (mine) this.closeCard(cm);
+			} else card.fail(signal.aborted ? t().timedOut : e instanceof ReviewError ? e.message : t().failed(String(e)));
 			return;
 		} finally {
-			this.jobs.delete(cm);
+			window.clearTimeout(limit);
 			try {
 				clearPending(cm);
 			} catch {
 				// The editor was closed while we waited.
 			}
+			endJob();
 		}
 
-		// The note may have been edited while Claude was working; find the passage again.
+		// The note may have been edited while the model was working; find the passage again.
 		const start = locate(cm.state.doc.toString(), original, from);
 		if (start < 0) {
-			new Notice(t().changedWhileWaiting, 6000);
+			card.fail(t().changedWhileWaiting);
+			markClaims(cm, []);
 			return;
 		}
-		let revised = keepOuterWhitespace(original, result.revised);
-		const ms = this.settings.feedbackAutoHide ? this.settings.feedbackSeconds * 1000 : 0;
-		if (revised === original) {
-			flashChecked(cm, start, start + original.length, DEFAULT_PARAMS);
-			showFeedback(cm, start + original.length, { kind: "ok", title: t().cardOk, body: result.explanation }, ms);
-			return;
+
+		const hunks = applyPermanentMark(computeHunks(original, keepOuterWhitespace(original, result.revised)), DEFAULT_PARAMS.mark);
+		const revised = joinRevised(hunks);
+		const fixes = hunks.filter((h) => h.type === "change").length;
+		markClaims(cm, []);
+		card.showResult(result, fixes);
+		const checking = this.confirmQuotes(card, result.claims);
+		if (!fixes) flashChecked(cm, start, start + original.length, DEFAULT_PARAMS);
+		else {
+			await animateRevision(cm, start, original, revised, hunks, DEFAULT_PARAMS, this.settings.animate);
+			// The rewrite replaced the passage piece by piece; pin the card to the whole of it again.
+			if (cardState(cm)?.el === card.el) showCard(cm, start, start + revised.length, card.el);
 		}
-		const hunks = applyPermanentMark(computeHunks(original, revised), DEFAULT_PARAMS.mark);
-		revised = joinRevised(hunks);
-		const changes = hunks.filter((h) => h.type === "change").length;
-		await animateRevision(cm, start, original, revised, hunks, DEFAULT_PARAMS, this.settings.animate);
-		showFeedback(cm, start + revised.length, { kind: "fixed", title: t().cardFixed(changes), body: result.explanation }, ms);
+		if (cardState(cm)?.el === card.el) underline(start, result.claims, hunks);
+		await checking;
+		card.finish(fixes);
+		// Show in the passage which claims turned out to lack a confirmed source.
+		const now = cardState(cm);
+		if (now?.el === card.el && !now.hidden && cm.state.doc.sliceString(start, start + revised.length) === revised) {
+			const statuses = card.statuses();
+			underline(start, result.claims.map((c, i) => ({ text: c.text, status: statuses[i] })), hunks);
+		}
+		if (this.settings.feedbackAutoHide) card.hideAfter(this.settings.feedbackSeconds * 1000);
+	}
+
+	/** Runs the check with the chosen model. */
+	private ask(input: ReviewInput, sources: boolean, progress: Progress, signal: AbortSignal): Promise<ReviewResult> {
+		const c = this.choice();
+		if (c.engine !== "api") {
+			return harness(c.engine).review({ path: this.registry.get(c.engine).path, model: c.model, effort: c.effort, sources, input, signal, progress });
+		}
+		const key = this.apiKey();
+		if (this.settings.provider === "anthropic") return reviewPassage(this.settings, key, input, sources, progress, signal);
+		return sources ? reviewWithSources(this.settings, key, input, progress, signal) : reviewPassageOpenAI(this.settings, key, input, signal);
+	}
+
+	/** Opens every cited source and looks for its quote, showing each answer as it arrives. */
+	private async confirmQuotes(card: ReviewCard, claims: Claim[]) {
+		const total = claims.reduce((n, c) => n + c.sources.length, 0);
+		if (!total) return;
+		card.step({ id: "confirm", kind: "confirm", text: t().confirming(total), state: "active" });
+		let found = 0;
+		await checkClaims(claims, (source, check) => {
+			if (confirmed(check)) found++;
+			card.setCheck(source, check);
+		});
+		card.step({ id: "confirm", kind: "confirm", text: t().confirmedQuotes(found, total), state: "done" });
+	}
+
+	/** Saves the PDF into the vault with the quote highlighted, and opens it there. */
+	private async saveHighlight(source: Source, check: QuoteCheck, claim: Claim) {
+		const { doc, spots } = check;
+		if (!doc?.pdf || !spots?.length) return;
+		try {
+			const { vault, workspace } = this.app;
+			const folder = normalizePath(this.settings.pdfFolder || DEFAULT_SETTINGS.pdfFolder);
+			const name = (source.title || doc.title).replace(/[\\/:*?"<>|#^[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, 90) || "source";
+			const path = normalizePath(`${folder}/${name}.pdf`);
+			const existing = vault.getAbstractFileByPath(path);
+			// Add to the copy already in the vault, so quotes from several checks collect in one PDF.
+			const base = existing instanceof TFile ? await vault.readBinary(existing) : doc.pdf.data;
+			const marks = check.figureSpot ? [...spots, check.figureSpot] : spots;
+			const data = await highlightPdf(base, marks, `${claim.text}\n\n${claim.note}\n\n${doc.url}`);
+			if (existing instanceof TFile) await vault.modifyBinary(existing, data);
+			else {
+				if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder);
+				await vault.createBinary(path, data);
+			}
+			await workspace.openLinkText(`${path}#page=${spots[0].page}`, "", "split");
+		} catch (e) {
+			new Notice(t().highlightFailed(e instanceof Error ? e.message : String(e)), 8000);
+		}
+	}
+
+	// ---------- the card ----------
+
+	private closeCard(cm: EditorView) {
+		closePicker();
+		markClaims(cm, []);
+		setCardHidden(cm, true);
+		delete cm.dom.dataset.npClaim;
+	}
+
+	private reopenCard(cm: EditorView) {
+		const at = cardState(cm);
+		if (at) this.cards.get(at.el)?.keep();
+		setCardHidden(cm, false);
+	}
+
+	private forgetCard(cm: EditorView) {
+		const at = cardState(cm);
+		if (at) this.cards.get(at.el)?.destroy();
+		markClaims(cm, []);
 	}
 
 	/** Strips ==highlight== markers inside the selection, as one undoable edit. */

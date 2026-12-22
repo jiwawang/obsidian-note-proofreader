@@ -1,12 +1,12 @@
-import { App, PluginSettingTab, SecretComponent, Setting, TextAreaComponent } from "obsidian";
-import type { SettingDefinitionItem } from "obsidian";
+import { App, Notice, PluginSettingTab, SecretComponent, setIcon, Setting, TextAreaComponent } from "obsidian";
+import type { SettingDefinition, SettingDefinitionItem } from "obsidian";
 import { t } from "./i18n";
-import { listClaudeModels } from "./claude";
-import { listModels } from "./openai";
+import { recommendedModels } from "./catalog";
+import { harness, HARNESSES } from "./engines/registry";
+import { EFFORTS, Effort, EngineId, HarnessId } from "./engines/types";
+import { drawConnection, drawUsage } from "./picker";
 import { DEFAULT_RULES } from "./prompt";
 import type NoteProofreaderPlugin from "./main";
-
-export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export type Provider = "anthropic" | "openai";
 
@@ -14,6 +14,24 @@ export type Provider = "anthropic" | "openai";
 export type HighlightColor = "gray" | "blue" | "theme";
 
 export interface ProofreaderSettings {
+	/** What does the checking; "" until the user picks, which uses the first thing that works. */
+	engine: EngineId | "";
+	/** Per installed app: the model and effort last chosen. */
+	appModels: Partial<Record<HarnessId, string>>;
+	appEfforts: Partial<Record<HarnessId, Effort>>;
+	/** Per installed app: where it is, when the plugin can't find it. */
+	appPaths: Partial<Record<HarnessId, string>>;
+	/** Check claims against sources on the web instead of what the model remembers. */
+	findSources: boolean;
+	/** Show the figures and tables that sources are cited for. */
+	figures: boolean;
+	/** Draw charts of numbers found in the sources. */
+	charts: boolean;
+	/** Experimental: show the quote inside PDFs and offer a copy with it highlighted. */
+	pdfHighlights: boolean;
+	/** Vault folder for highlighted PDFs. */
+	pdfFolder: string;
+	/** API key route: which kind of API. */
 	provider: Provider;
 	/**
 	 * IDs of secrets in Obsidian's keychain holding the API keys, one per provider: "anthropic",
@@ -27,6 +45,7 @@ export interface ProofreaderSettings {
 	/** OpenAI-compatible endpoint (chat/completions is appended) and model. */
 	openaiBaseURL: string;
 	openaiModel: string;
+	/** Effort for the Claude API. */
 	effort: Effort;
 	useFallbacks: boolean;
 	contextChars: number;
@@ -47,6 +66,15 @@ export interface ProofreaderSettings {
 }
 
 export const DEFAULT_SETTINGS: ProofreaderSettings = {
+	engine: "",
+	appModels: {},
+	appEfforts: {},
+	appPaths: {},
+	findSources: true,
+	figures: true,
+	charts: true,
+	pdfHighlights: true,
+	pdfFolder: "Veritas sources",
 	provider: "openai",
 	keySecrets: {},
 	baseURL: "",
@@ -90,18 +118,8 @@ export const OPENAI_PRESETS: Record<string, { name: string; baseURL: string; mod
 	custom: { name: "Custom…", baseURL: "", model: "", hint: () => t().presetCustom },
 };
 
-/**
- * Claude models offered before the key can list the real ones (a function, so the labels
- * follow the language picked on load).
- */
-const claudeShortlist = (): ModelEntry[] => [
-	{ id: "claude-opus-5", label: t().opusRecommended },
-	{ id: "claude-sonnet-5", label: t().sonnet },
-	{ id: "claude-haiku-4-5", label: t().haiku },
-];
-
 /** Which preset the current OpenAI-compatible base URL matches, or "custom". */
-function presetOf(s: ProofreaderSettings): string {
+export function presetOf(s: ProofreaderSettings): string {
 	return Object.entries(OPENAI_PRESETS).find(([id, p]) => id !== "custom" && p.baseURL === s.openaiBaseURL)?.[0] ?? "custom";
 }
 
@@ -115,250 +133,246 @@ export function keySecretOf(s: ProofreaderSettings): string {
 	return s.keySecrets[keySlot(s)] ?? "";
 }
 
+/** The API provider's name as shown to the user. */
+export function apiProviderName(s: ProofreaderSettings): string {
+	if (s.provider === "anthropic") return "Claude API";
+	const preset = presetOf(s);
+	return preset === "custom" ? t().customEndpoint : OPENAI_PRESETS[preset].name;
+}
+
 /** Dropdown value that switches the model row to a free-text field. */
 const CUSTOM_MODEL = "__custom__";
-
-interface ModelEntry {
-	id: string;
-	label: string;
-}
-
-/** The provider's model list as last fetched; `sig` ties it to the provider, endpoint and key. */
-interface Catalog {
-	sig: string;
-	status: "loading" | "ok" | "error";
-	models: ModelEntry[];
-	error?: string;
-}
 
 export class ProofreaderSettingTab extends PluginSettingTab {
 	/** The model row shows a free-text field instead of the list. */
 	private typingModelId = false;
-	private catalog: Catalog | null = null;
 
 	constructor(
 		app: App,
 		private plugin: NoteProofreaderPlugin,
 	) {
 		super(app, plugin);
+		// Follow apps as they answer, model lists as they arrive, and a model picked elsewhere,
+		// but not while someone is typing in a field that a redraw would replace.
+		const redraw = () => {
+			const typing = this.containerEl.ownerDocument.activeElement;
+			if (!(typing?.matches("input[type=text], textarea") && this.containerEl.contains(typing))) this.update();
+		};
+		plugin.register(plugin.onChoiceChange(redraw));
+		plugin.register(plugin.catalog.onChange(redraw));
 	}
 
 	getSettingDefinitions(): SettingDefinitionItem[] {
 		const s = this.plugin.settings;
-		const openai = () => s.provider === "openai";
-		const anthropic = () => s.provider === "anthropic";
+		const engine = this.plugin.choice().engine;
+		const api = () => engine === "api";
 
 		return [
 			{
 				type: "group",
-				heading: t().hModel,
+				heading: t().hEngine,
+				cls: "np-engines",
 				items: [
-					{
-						name: t().provider,
-						control: {
-							type: "dropdown",
-							key: "provider",
-							options: { openai: t().providerOpenAI, anthropic: "Anthropic Claude" },
-						},
-					},
-					{
-						name: t().preset,
-						desc: OPENAI_PRESETS[presetOf(s)].hint(),
-						visible: openai,
-						control: {
-							type: "dropdown",
-							key: "preset",
-							options: Object.fromEntries(Object.entries(OPENAI_PRESETS).map(([id, p]) => [id, id === "custom" ? t().custom : p.name])),
-						},
-					},
-					{
-						name: t().endpoint,
-						desc: t().endpointDesc,
-						visible: openai,
-						control: { type: "text", key: "openaiBaseURL", placeholder: "https://api.example.com/v1" },
-					},
-					{
-						name: t().model,
-						render: (setting) => this.renderModel(setting),
-					},
-					{
-						name: "API key",
-						desc:
-							s.provider === "anthropic"
-								? t().keyDescAnthropic
-								: t().keyDescOpenAI(presetOf(s) === "custom" ? "" : OPENAI_PRESETS[presetOf(s)].name),
-						render: (setting) => {
-							setting.addComponent((el) =>
-								new SecretComponent(this.app, el).setValue(keySecretOf(s)).onChange(async (v) => {
-									// Each provider keeps its own key, so switching providers switches keys.
-									s.keySecrets = { ...s.keySecrets, [keySlot(s)]: v };
-									await this.plugin.saveSettings();
-									// A new key may unlock the provider's model list.
-									this.update();
-								}),
-							);
-						},
-					},
-					{
-						name: t().effort,
-						desc: t().effortDesc,
-						visible: anthropic,
-						control: {
-							type: "dropdown",
-							key: "effort",
-							options: { low: "low", medium: "medium", high: t().effortDefault, xhigh: "xhigh", max: "max" },
-						},
-					},
-					{
-						name: t().fallbacks,
-						desc: t().fallbacksDesc,
-						visible: anthropic,
-						control: { type: "toggle", key: "useFallbacks" },
-					},
-					{
-						name: t().customApi,
-						desc: t().customApiDesc,
-						visible: anthropic,
-						control: { type: "text", key: "baseURL", placeholder: "https://api.anthropic.com" },
-					},
-					{
-						name: t().context,
-						desc: t().contextDesc,
-						control: {
-							type: "number",
-							key: "contextChars",
-							min: 0,
-							step: 1000,
-							validate: (v) => (Number.isFinite(v) && v >= 0 ? undefined : t().contextInvalid),
-						},
-					},
-					{
-						name: t().shareAcrossVaults,
-						desc: t().shareAcrossVaultsDesc,
-						control: { type: "toggle", key: "shareAcrossVaults" },
-					},
+					...HARNESSES.map((h) => ({ name: h.name, aliases: ["subscription", "login", "usage"], render: (setting: Setting) => this.renderApp(setting, h.id) })),
+					{ name: t().engineApi, desc: t().engineApiDesc, render: (setting) => this.renderApiEngine(setting) },
 				],
 			},
 			{
 				type: "group",
-				heading: t().hPrompt,
+				heading: t().hModel(api() ? apiProviderName(s) : harness(engine as HarnessId).name),
 				items: [
+					...(api() ? this.apiRows() : [{ name: t().model, render: (setting: Setting) => this.renderAppModel(setting, engine as HarnessId) }]),
+					{ name: t().effort, desc: t().effortDesc, visible: () => !api() || (s.provider === "anthropic" && !s.model.includes("haiku")), render: (setting) => this.renderEffort(setting) },
+				],
+			},
+			{
+				type: "group",
+				heading: t().hSources,
+				items: [
+					{ name: t().findSources, desc: api() ? t().findSourcesApi : t().findSourcesDesc, control: { type: "toggle", key: "findSources" } },
+					{ name: t().figures, desc: t().figuresDesc, visible: () => s.findSources, control: { type: "toggle", key: "figures" } },
+					{ name: t().charts, desc: t().chartsDesc, visible: () => s.findSources, control: { type: "toggle", key: "charts" } },
 					{
-						name: t().customPrompt,
-						desc: t().customPromptDesc,
-						render: (setting) => this.renderCustomPrompt(setting),
+						name: t().pdfHighlights,
+						desc: t().pdfHighlightsDesc,
+						visible: () => s.findSources,
+						render: (setting) => {
+							setting.nameEl.createSpan({ cls: "np-badge", text: t().experimental });
+							setting.addToggle((toggle) => toggle.setValue(s.pdfHighlights).onChange((v) => void this.setControlValue("pdfHighlights", v)));
+						},
 					},
+					{ name: t().pdfFolder, visible: () => s.findSources && s.pdfHighlights, control: { type: "text", key: "pdfFolder", placeholder: DEFAULT_SETTINGS.pdfFolder } },
 				],
 			},
 			{
 				type: "group",
 				heading: t().hTrigger,
 				items: [
+					{ name: t().doubleAlt, desc: t().doubleAltDesc, control: { type: "toggle", key: "doubleAlt" } },
+					{ name: t().highlight, desc: t().highlightDesc, control: { type: "dropdown", key: "highlightColor", options: { gray: t().hlGray, blue: t().hlBlue, theme: t().hlTheme } } },
+					{ name: t().animate, desc: t().animateDesc, control: { type: "toggle", key: "animate" } },
+					{ name: t().feedbackAutoHide, desc: t().feedbackAutoHideDesc, control: { type: "toggle", key: "feedbackAutoHide" } },
+					{ name: t().feedbackTime, visible: () => s.feedbackAutoHide, control: { type: "slider", key: "feedbackSeconds", min: 5, max: 60, step: 5, displayFormat: (v) => t().seconds(v) } },
+				],
+			},
+			{
+				type: "page",
+				name: t().customPrompt,
+				desc: t().customPromptShort,
+				displayValue: () => (s.customPrompt.trim() ? t().customPromptOwn : t().customPromptBuiltIn),
+				items: [{ name: t().customPrompt, desc: t().customPromptDesc, render: (setting) => this.renderCustomPrompt(setting) }],
+			},
+			{
+				type: "page",
+				name: t().hAdvanced,
+				desc: t().hAdvancedDesc,
+				items: [
 					{
-						name: t().doubleAlt,
-						desc: t().doubleAltDesc,
-						control: { type: "toggle", key: "doubleAlt" },
+						name: t().context,
+						desc: t().contextDesc,
+						control: { type: "number", key: "contextChars", min: 0, step: 1000, validate: (v) => (Number.isFinite(v) && v >= 0 ? undefined : t().contextInvalid) },
 					},
-					{
-						name: t().doubleAltMs,
-						control: { type: "slider", key: "doubleAltMs", min: 150, max: 600, step: 25 },
-					},
-					{
-						name: t().feedbackAutoHide,
-						desc: t().feedbackAutoHideDesc,
-						control: { type: "toggle", key: "feedbackAutoHide" },
-					},
-					{
-						name: t().feedbackTime,
-						visible: () => s.feedbackAutoHide,
-						control: {
-							type: "slider",
-							key: "feedbackSeconds",
-							min: 5,
-							max: 60,
-							step: 5,
-							displayFormat: (v) => t().seconds(v),
-						},
-					},
-					{
-						name: t().highlight,
-						desc: t().highlightDesc,
-						control: { type: "dropdown", key: "highlightColor", options: { gray: t().hlGray, blue: t().hlBlue, theme: t().hlTheme } },
-					},
-					{
-						name: t().animate,
-						desc: t().animateDesc,
-						control: { type: "toggle", key: "animate" },
-					},
+					{ name: t().doubleAltMs, control: { type: "slider", key: "doubleAltMs", min: 150, max: 600, step: 25 } },
+					{ name: t().shareAcrossVaults, desc: t().shareAcrossVaultsDesc, control: { type: "toggle", key: "shareAcrossVaults" } },
+					...HARNESSES.map((h) => ({ name: t().appPath(h.name), desc: t().appPathDesc, control: { type: "text" as const, key: `path:${h.id}`, placeholder: this.plugin.registry.get(h.id).path || t().appPathAuto } })),
+					{ name: t().fallbacks, desc: t().fallbacksDesc, control: { type: "toggle", key: "useFallbacks" } },
+					{ name: t().customApi, desc: t().customApiDesc, control: { type: "text", key: "baseURL", placeholder: "https://api.anthropic.com" } },
 				],
 			},
 		];
 	}
 
-	/**
-	 * The custom prompt: a full-width editor. Empty means the built-in prompt; the buttons load
-	 * the built-in rules for editing, or clear back to them.
-	 */
-	private renderCustomPrompt(setting: Setting) {
+	/** Provider, key and model, in the order they're filled in. */
+	private apiRows(): SettingDefinition[] {
 		const s = this.plugin.settings;
-		setting.settingEl.addClass("np-prompt-setting");
-		let area: TextAreaComponent | null = null;
-		setting.addTextArea((text) => {
-			area = text;
-			text.inputEl.rows = 14;
-			text
-				.setPlaceholder(t().customPromptPlaceholder)
-				.setValue(s.customPrompt)
-				.onChange(async (v) => {
-					s.customPrompt = v;
-					await this.plugin.saveSettings();
-				});
-		});
-		setting.addExtraButton((b) =>
-			b
-				.setIcon("file-text")
-				.setTooltip(t().customPromptLoad)
-				.onClick(async () => {
-					s.customPrompt = DEFAULT_RULES;
-					area?.setValue(DEFAULT_RULES);
-					await this.plugin.saveSettings();
-				}),
+		const presets = Object.entries(OPENAI_PRESETS).filter(([id]) => id !== "custom");
+		return [
+			{
+				name: t().provider,
+				desc: s.provider === "anthropic" ? t().claudeApiHint : OPENAI_PRESETS[presetOf(s)].hint(),
+				control: {
+					type: "dropdown",
+					key: "apiProvider",
+					options: { ...Object.fromEntries(presets.map(([id, p]) => [id, p.name])), anthropic: "Claude API", custom: t().customEndpoint },
+				},
+			},
+			{
+				name: t().endpoint,
+				desc: t().endpointDesc,
+				visible: () => s.provider === "openai" && presetOf(s) === "custom",
+				control: { type: "text", key: "openaiBaseURL", placeholder: "https://api.example.com/v1" },
+			},
+			{ name: "API key", desc: t().keyDesc(apiProviderName(s)), render: (setting) => this.renderKey(setting) },
+			{ name: t().model, render: (setting) => this.renderApiModel(setting) },
+		];
+	}
+
+	// ---------- what does the checking ----------
+
+	private useButton(setting: Setting, id: EngineId, ready: boolean) {
+		const using = ready && this.plugin.choice().engine === id;
+		setting.settingEl.addClass("np-engine");
+		setting.settingEl.toggleClass("is-active", using);
+		if (using) {
+			const mark = setting.controlEl.createSpan({ cls: "np-in-use" });
+			setIcon(mark.createSpan(), "check");
+			mark.createSpan({ text: t().inUse });
+		} else if (ready) {
+			setting.addButton((b) => b.setButtonText(t().use).onClick(() => void this.plugin.choose({ engine: id })));
+		}
+	}
+
+	/** An installed app: its plan and usage, or what's needed to use it. */
+	private renderApp(setting: Setting, id: HarnessId) {
+		const info = this.plugin.registry.get(id);
+		const ready = info.status === "ready";
+		setting.descEl.empty();
+		if (ready) {
+			setting.descEl.createDiv({ text: [info.plan, t().modelCount(info.models.length)].filter(Boolean).join(" · ") });
+			if (info.usage.length) drawUsage(setting.descEl, info.usage);
+		} else drawConnection(this.plugin, setting.descEl, info);
+		this.useButton(setting, id, ready);
+	}
+
+	private renderApiEngine(setting: Setting) {
+		if (this.plugin.hasApiKey()) setting.setDesc(t().engineApiReady(apiProviderName(this.plugin.settings)));
+		this.useButton(setting, "api", true);
+	}
+
+	// ---------- models ----------
+
+	private renderAppModel(setting: Setting, id: HarnessId) {
+		const { models } = this.plugin.registry.get(id);
+		const c = this.plugin.choice();
+		const current = models.find((m) => m.id === c.model);
+		setting.setDesc(current?.desc || t().appModelDesc(harness(id).name));
+		const options: Record<string, string> = {};
+		if (c.model && !current) options[c.model] = c.modelLabel;
+		for (const m of models) options[m.id] = m.label;
+		setting.addDropdown((d) =>
+			d
+				.addOptions(options)
+				.setValue(c.model)
+				.setDisabled(!models.length)
+				.onChange((v) => void this.plugin.choose({ engine: id, model: v })),
 		);
-		setting.addExtraButton((b) =>
-			b
-				.setIcon("rotate-ccw")
-				.setTooltip(t().customPromptReset)
-				.onClick(async () => {
-					s.customPrompt = "";
-					area?.setValue("");
-					await this.plugin.saveSettings();
-				}),
+	}
+
+	private renderEffort(setting: Setting) {
+		const c = this.plugin.choice();
+		const efforts = c.engine === "api" ? EFFORTS : (this.plugin.registry.get(c.engine).models.find((m) => m.id === c.model)?.efforts ?? []);
+		if (!efforts.length) {
+			setting.setDesc(t().noEffort);
+			return;
+		}
+		setting.addDropdown((d) =>
+			d
+				.addOptions(Object.fromEntries(efforts.map((e) => [e, t().effortName[e]])))
+				.setValue(c.effort ?? efforts[0])
+				.onChange((v) => void this.plugin.choose({ engine: c.engine, effort: v as Effort })),
+		);
+	}
+
+	private renderKey(setting: Setting) {
+		const s = this.plugin.settings;
+		setting.addComponent((el) =>
+			new SecretComponent(this.app, el).setValue(keySecretOf(s)).onChange(async (v) => {
+				// Each provider keeps its own key, so switching providers switches keys.
+				s.keySecrets = { ...s.keySecrets, [keySlot(s)]: v };
+				await this.plugin.saveSettings();
+				// A new key may unlock the provider's model list.
+				this.update();
+			}),
+		);
+		if (!keySecretOf(s)) return;
+		setting.addButton((b) =>
+			b.setButtonText(t().testKey).onClick(async () => {
+				b.setDisabled(true).setButtonText(t().testing);
+				const problem = await this.plugin.testApi();
+				b.setDisabled(false).setButtonText(problem ? t().testKey : t().testOk);
+				if (problem) new Notice(problem, 8000);
+			}),
 		);
 	}
 
 	/**
-	 * The model row, for either provider: a dropdown of the models the provider lists for this
-	 * key (OpenAI-compatible: GET {base}/models; Claude: the Models API), falling back to Claude's
-	 * shortlist or a text field. "Custom…" switches to typing an ID; a button reloads the list.
+	 * The API model row: a dropdown of the models the provider lists for this key, or recommended
+	 * ones before there is a key. "Custom…" switches to typing an ID; a button reloads the list.
 	 */
-	private renderModel(setting: Setting) {
+	private renderApiModel(setting: Setting) {
 		const s = this.plugin.settings;
 		const claude = s.provider === "anthropic";
 		const current = claude ? s.model : s.openaiModel;
-		const save = async (v: string) => {
-			if (claude) s.model = v || DEFAULT_SETTINGS.model;
-			else s.openaiModel = v;
-			await this.plugin.saveSettings();
-		};
-		const c = this.loadCatalog();
+		const save = (v: string) => this.plugin.choose({ engine: "api", model: v || (claude ? DEFAULT_SETTINGS.model : "") });
+		const c = this.plugin.catalog.load();
 		let desc: string;
-		if (!c) desc = claude ? t().claudeModelsNeedKey : t().modelsNeedKey;
+		if (!c) desc = t().modelsNeedKey;
 		else if (c.status === "loading") desc = t().modelsLoading;
 		else if (c.status === "error") desc = t().modelsFailed(c.error ?? "");
 		else desc = t().modelsFound(c.models.length);
 		setting.setDesc(desc);
 
-		const listed = c?.status === "ok" ? c.models : claude ? claudeShortlist() : [];
+		const listed = c?.status === "ok" ? c.models : recommendedModels(s);
 		if (listed.length && !this.typingModelId) {
 			const options: Record<string, string> = {};
 			if (current && !listed.some((m) => m.id === current)) options[current] = t().modelCurrent(current);
@@ -369,12 +383,9 @@ export class ProofreaderSettingTab extends PluginSettingTab {
 					.addOptions(options)
 					.setValue(current || listed[0].id)
 					.onChange(async (v) => {
-						if (v === CUSTOM_MODEL) {
-							this.typingModelId = true;
-							this.update();
-							return;
-						}
-						await save(v);
+						if (v === CUSTOM_MODEL) this.typingModelId = true;
+						else await save(v);
+						this.update();
 					}),
 			);
 		} else {
@@ -391,65 +402,74 @@ export class ProofreaderSettingTab extends PluginSettingTab {
 				.setTooltip(t().modelsRefresh)
 				.onClick(() => {
 					this.typingModelId = false;
-					this.loadCatalog(true);
+					this.plugin.catalog.load(true);
 					this.update();
 				}),
 		);
 	}
 
 	/**
-	 * The model list for the current provider, endpoint and key, fetching it if it's missing or
-	 * stale. Null when there's nothing to ask yet (no endpoint, or no key where one is needed).
+	 * The custom prompt: a full-width editor. Empty means the built-in prompt; the buttons load
+	 * the built-in rules for editing, or clear back to them.
 	 */
-	private loadCatalog(force = false): Catalog | null {
+	private renderCustomPrompt(setting: Setting) {
 		const s = this.plugin.settings;
-		const claude = s.provider === "anthropic";
-		const base = claude ? s.baseURL.trim() : s.openaiBaseURL;
-		const secret = keySecretOf(s);
-		const key = secret ? (this.app.secretStorage.getSecret(secret) ?? "") : "";
-		// OpenRouter lists its models publicly; everyone else wants a key.
-		const needsKey = claude || presetOf(s) !== "openrouter";
-		if ((!claude && !base) || (needsKey && !key)) return (this.catalog = null);
-		const sig = [s.provider, base, key].join("\n");
-		if (!force && this.catalog?.sig === sig) return this.catalog;
-		const catalog: Catalog = { sig, status: "loading", models: [] };
-		this.catalog = catalog;
-		const request: Promise<ModelEntry[]> = claude
-			? listClaudeModels(key, base)
-			: listModels(base, key).then((ids) => ids.map((id) => ({ id, label: id })));
-		request.then(
-			(models) => {
-				if (this.catalog !== catalog) return;
-				this.catalog = models.length ? { sig, status: "ok", models } : { sig, status: "error", models, error: t().noResult };
-				this.update();
-			},
-			(e: unknown) => {
-				if (this.catalog !== catalog) return;
-				this.catalog = { sig, status: "error", models: [], error: e instanceof Error ? e.message : String(e) };
-				this.update();
-			},
+		setting.settingEl.addClass("np-prompt-setting");
+		let area: TextAreaComponent | null = null;
+		const set = async (v: string) => {
+			s.customPrompt = v;
+			await this.plugin.saveSettings();
+		};
+		setting.addTextArea((text) => {
+			area = text;
+			text.inputEl.rows = 18;
+			text.setPlaceholder(t().customPromptPlaceholder).setValue(s.customPrompt).onChange(set);
+		});
+		setting.addExtraButton((b) =>
+			b
+				.setIcon("file-text")
+				.setTooltip(t().customPromptLoad)
+				.onClick(() => {
+					area?.setValue(DEFAULT_RULES);
+					void set(DEFAULT_RULES);
+				}),
 		);
-		return catalog;
+		setting.addExtraButton((b) =>
+			b
+				.setIcon("rotate-ccw")
+				.setTooltip(t().customPromptReset)
+				.onClick(() => {
+					area?.setValue("");
+					void set("");
+				}),
+		);
 	}
+
+	// ---------- stored values ----------
 
 	getControlValue(key: string): unknown {
 		const s = this.plugin.settings;
-		if (key === "preset") return presetOf(s);
+		if (key === "apiProvider") return keySlot(s);
+		if (key.startsWith("path:")) return s.appPaths[key.slice(5) as HarnessId] ?? "";
 		return (s as unknown as Record<string, unknown>)[key];
 	}
 
 	async setControlValue(key: string, value: unknown): Promise<void> {
 		const s = this.plugin.settings;
 		if (key === "shareAcrossVaults") return this.plugin.setShareAcrossVaults(value === true);
+		if (key.startsWith("path:")) {
+			s.appPaths = { ...s.appPaths, [key.slice(5)]: String(value).trim() };
+			await this.plugin.saveSettings();
+			return this.plugin.registry.refresh();
+		}
 		// Some choices reveal or hide other rows, so the tab re-reads its definitions afterwards.
 		let rebuild = false;
-		if (key === "preset") {
-			const preset = OPENAI_PRESETS[String(value)];
-			if (preset && value !== "custom") {
+		if (key === "apiProvider") {
+			s.provider = value === "anthropic" ? "anthropic" : "openai";
+			if (value !== "anthropic") {
+				const preset = OPENAI_PRESETS[String(value)];
 				s.openaiBaseURL = preset.baseURL;
-				s.openaiModel = preset.model;
-			} else {
-				s.openaiBaseURL = "";
+				if (preset.model) s.openaiModel = preset.model;
 			}
 			this.typingModelId = false;
 			rebuild = true;
@@ -457,13 +477,12 @@ export class ProofreaderSettingTab extends PluginSettingTab {
 			let v = value;
 			if (typeof v === "string") v = v.trim();
 			if (key === "openaiBaseURL" && typeof v === "string") v = v.replace(/\/+$/, "");
-			if (key === "model" && !v) v = DEFAULT_SETTINGS.model;
 			(s as unknown as Record<string, unknown>)[key] = v;
-			if (key === "provider") this.typingModelId = false;
-			rebuild = key === "provider" || key === "feedbackAutoHide";
+			rebuild = key === "findSources" || key === "pdfHighlights" || key === "feedbackAutoHide";
 		}
 		await this.plugin.saveSettings();
 		if (key === "highlightColor") this.plugin.applyHighlightColor();
+		this.plugin.choiceChanged();
 		if (rebuild) this.update();
 	}
 }

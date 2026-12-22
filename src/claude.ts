@@ -1,39 +1,28 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { MessageCreateParamsStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { buildPrompts, normalizeResult, passageOf, PROMPT_LAYOUT, ReviewError, ReviewInput, ReviewResult } from "./prompt";
+import type { BetaMessage, BetaMessageParam, BetaTool, BetaToolResultBlockParam, MessageCreateParamsStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import type { Progress } from "./engines/types";
+import { buildAgentPrompts, claimLines, normalizeResult, passageOf, RESULT_SCHEMA, ReviewError, ReviewInput, ReviewResult } from "./prompt";
 import { t } from "./i18n";
 import type { ProofreaderSettings } from "./settings";
-
-const RESULT_SCHEMA = {
-	type: "object",
-	properties: {
-		verdict: {
-			type: "string",
-			enum: ["correct", "corrected"],
-			description: '"correct" when the passage needed no change, "corrected" when something was fixed.',
-		},
-		explanation: {
-			type: "string",
-			description: "Feedback for the author, in the passage's language, following the rules in the system prompt.",
-		},
-		revised: {
-			type: "string",
-			description: "The passage with only the required corrections applied; identical to the original when nothing needs to change.",
-		},
-	},
-	required: ["verdict", "explanation", "revised"],
-	additionalProperties: false,
-};
+import { callTool, READ_SOURCE_TOOL } from "./tools";
 
 // Models whose safety classifiers can decline benign requests; for these we opt
 // into server-side fallbacks so a false positive doesn't fail the whole check.
 const FALLBACK_MODELS = new Set(["claude-opus-5", "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1"]);
 
-/** Returns the corrected passage plus feedback for the author. */
+/** More rounds than a passage should ever need; stops a model that keeps searching. */
+const MAX_ROUNDS = 16;
+
+/**
+ * Checks the passage over the Claude API. With `sources`, Claude searches the web (Anthropic's
+ * search tool, billed per search) and opens pages through the plugin's own reader.
+ */
 export async function reviewPassage(
 	settings: ProofreaderSettings,
 	apiKey: string,
 	input: ReviewInput,
+	sources: boolean,
+	progress: Progress,
 	signal: AbortSignal,
 ): Promise<ReviewResult> {
 	const client = new Anthropic({
@@ -46,27 +35,42 @@ export async function reviewPassage(
 	const model = settings.model.trim();
 	const isHaiku = model.includes("haiku");
 	const useFallbacks = settings.useFallbacks && FALLBACK_MODELS.has(model);
-	const { system, user: userMessage } = buildPrompts(input, PROMPT_LAYOUT);
+	const { system, user } = buildAgentPrompts(input, sources, READ_SOURCE_TOOL.name);
+	const reader: BetaTool = {
+		name: READ_SOURCE_TOOL.name,
+		description: READ_SOURCE_TOOL.description,
+		input_schema: READ_SOURCE_TOOL.parameters as BetaTool["input_schema"],
+	};
+	const messages: BetaMessageParam[] = [{ role: "user", content: user }];
 
 	const params: MessageCreateParamsStreaming = {
 		model,
 		max_tokens: 64000,
 		stream: true,
 		system,
-		messages: [{ role: "user", content: userMessage }],
+		messages,
 		output_config: {
 			format: { type: "json_schema", schema: RESULT_SCHEMA },
 			...(isHaiku ? {} : { effort: settings.effort }),
 		},
+		...(sources ? { tools: [{ type: "web_search_20250305" as const, name: "web_search" as const, max_uses: 8 }, reader] } : {}),
 		...(isHaiku ? {} : { thinking: { type: "adaptive" as const } }),
 		...(useFallbacks ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
 	};
 
-	let message;
-	try {
-		message = await client.beta.messages.stream(params, { signal }).finalMessage();
-	} catch (e) {
-		throw new ReviewError(describeApiError(e));
+	let message: BetaMessage;
+	for (let round = 1; ; round++) {
+		try {
+			message = await client.beta.messages.stream(params, { signal }).finalMessage();
+		} catch (e) {
+			throw new ReviewError(describeApiError(e));
+		}
+		const results = await runTools(message, progress);
+		if (signal.aborted) throw new ReviewError(t().cancelled);
+		if (message.stop_reason !== "tool_use" && message.stop_reason !== "pause_turn") break;
+		if (round === MAX_ROUNDS) throw new ReviewError(t().tooManyRounds);
+		messages.push({ role: "assistant", content: message.content });
+		if (results.length) messages.push({ role: "user", content: results });
 	}
 
 	if (message.stop_reason === "refusal") {
@@ -77,19 +81,42 @@ export async function reviewPassage(
 		throw new ReviewError(t().tooLong);
 	}
 
-	const text = message.content
-		.filter((b) => b.type === "text")
-		.map((b) => b.text)
-		.join("");
+	// The result is the last text; anything before it is Claude talking between searches.
+	const texts = message.content.filter((b) => b.type === "text").map((b) => b.text);
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(text);
+		parsed = JSON.parse(texts.join(""));
 	} catch {
-		throw new ReviewError(t().claudeUnparsable);
+		try {
+			parsed = JSON.parse(texts[texts.length - 1] ?? "");
+		} catch {
+			throw new ReviewError(t().claudeUnparsable);
+		}
 	}
 	const result = normalizeResult(parsed, passageOf(input));
 	if (!result) throw new ReviewError(t().claudeIncomplete);
 	return result;
+}
+
+/** Shows what Claude did in this round, and runs the source reader where it asked for it. */
+async function runTools(message: BetaMessage, progress: Progress): Promise<BetaToolResultBlockParam[]> {
+	const queries = new Map<string, string>();
+	const results: Array<Promise<BetaToolResultBlockParam>> = [];
+	for (const block of message.content) {
+		if (block.type === "text") {
+			const claims = claimLines(block.text);
+			if (claims.length) progress.claims(claims);
+		} else if (block.type === "server_tool_use" && block.name === "web_search") {
+			queries.set(block.id, (block.input as { query?: string }).query ?? "");
+		} else if (block.type === "web_search_tool_result") {
+			const found = Array.isArray(block.content) ? block.content.length : 0;
+			progress.step({ id: block.tool_use_id, kind: "search", text: queries.get(block.tool_use_id), state: found ? "done" : "failed", detail: found ? t().stepResults(found) : "" });
+		} else if (block.type === "tool_use") {
+			const run = callTool(block.name, block.input as Record<string, unknown>, progress);
+			results.push(run.then(({ text, failed }) => ({ type: "tool_result", tool_use_id: block.id, content: text, is_error: failed })));
+		}
+	}
+	return Promise.all(results);
 }
 
 /**

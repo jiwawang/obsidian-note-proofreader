@@ -81,6 +81,23 @@ export function applyPermanentMark(hunks: Hunk[], mark: string): Hunk[] {
 	return hunks;
 }
 
+/** Where offset `at` of the original text ends up in the revised text. Inside a change, its near (`side` -1) or far (1) edge. */
+export function mapOffset(hunks: Hunk[], at: number, side: -1 | 1): number {
+	let from = 0;
+	let to = 0;
+	for (const h of hunks) {
+		const before = h.type === "keep" ? h.text.length : h.del.length;
+		const after = h.type === "keep" ? h.text.length : h.ins.length;
+		if (at < from + before || (at === from + before && side < 0 && before > 0)) {
+			if (h.type === "keep") return to + at - from;
+			return at === from ? to : at === from + before ? to + after : side < 0 ? to : to + after;
+		}
+		from += before;
+		to += after;
+	}
+	return to;
+}
+
 export function joinRevised(hunks: Hunk[]): string {
 	return hunks.map((h) => (h.type === "keep" ? h.text : h.ins)).join("");
 }

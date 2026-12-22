@@ -65,6 +65,9 @@ function readKeys(copy: SharedCopy): Record<string, { id: string; key: string }>
 	return keys;
 }
 
+/** What does the checking, and with which model and effort. */
+const pickOf = ({ engine, appModels, appEfforts }: Partial<ProofreaderSettings>): Partial<ProofreaderSettings> => ({ engine, appModels, appEfforts });
+
 /** The last copy written, in plain text, so unchanged settings aren't re-encrypted on every save. */
 let lastWritten = "";
 
@@ -82,6 +85,8 @@ export function writeShared(app: App, settings: ProofreaderSettings) {
 	}
 	const shared: Partial<ProofreaderSettings> = { ...settings };
 	for (const k of LOCAL_ONLY) delete shared[k];
+	// A vault that hasn't picked what to check with doesn't erase the pick made in another.
+	if (!settings.engine && copy?.settings.engine) Object.assign(shared, pickOf(copy.settings));
 
 	const plain = JSON.stringify({ shared, keys });
 	if (plain === lastWritten) return;
@@ -112,17 +117,19 @@ export function clearShared() {
 }
 
 /**
- * Sets up this vault from the shared copy. A vault where the plugin has no API key yet takes
- * the shared settings as well; any key slot the vault lacks gets the shared key, put into this
+ * Sets up this vault from the shared copy. A vault where the plugin isn't set up yet takes
+ * the shared settings as well; one that never picked what to check with follows the latest pick; any key slot the vault lacks gets the shared key, put into this
  * vault's keychain. Returns whether anything changed.
  */
 export function adoptShared(app: App, settings: ProofreaderSettings): boolean {
 	const copy = read();
 	if (!copy) return false;
 	const keys = readKeys(copy);
-	const configured = Object.values(settings.keySecrets).some((id) => id && app.secretStorage.getSecret(id));
+	const configured = !!settings.engine || Object.values(settings.keySecrets).some((id) => id && app.secretStorage.getSecret(id));
+	const follow = configured && !settings.engine && !!copy.settings.engine;
 	if (!configured) Object.assign(settings, copy.settings);
-	let changed = !configured;
+	else if (follow) Object.assign(settings, pickOf(copy.settings));
+	let changed = !configured || follow;
 	for (const [slot, { id, key }] of Object.entries(keys)) {
 		const mine = settings.keySecrets[slot];
 		if (mine && app.secretStorage.getSecret(mine)) continue;

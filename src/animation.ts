@@ -1,11 +1,10 @@
 import { EditorState, Extension, StateEffect, StateField, Transaction } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, layer, LayerMarker, WidgetType } from "@codemirror/view";
 import type { Hunk } from "./diff";
-import { t } from "./i18n";
 import type { AnimationParams } from "./params";
 import { Glyph, measureGlyphs, ParticleLayer, textWidth } from "./particles";
 
-type Group = "pending" | "hidden" | "changed" | "flash" | "gap";
+type Group = "pending" | "hidden" | "changed" | "flash" | "gap" | "claim";
 
 interface DecoSpec {
 	from: number;
@@ -15,6 +14,8 @@ interface DecoSpec {
 	/** Which hunk a "hidden" mark belongs to, so it can be lifted on its own. */
 	hid?: number;
 	style?: string;
+	/** For "claim" marks: the claim's number in the card, from 1. */
+	claim?: number;
 }
 
 /** What we stash in a decoration's spec (CodeMirror types it as `any`). */
@@ -87,6 +88,7 @@ const decoField = StateField.define<DecorationSet>({
 					.map((s) => {
 						const attributes: Record<string, string> = {};
 						if (s.style) attributes.style = s.style;
+						if (s.claim) attributes["data-np-claim"] = String(s.claim);
 						return Decoration.mark({ class: s.cls, attributes, group: s.group, hid: s.hid }).range(s.from, s.to);
 					});
 				decos = decos.update({ add: ranges, sort: true });
@@ -99,96 +101,74 @@ const decoField = StateField.define<DecorationSet>({
 	provide: (f) => EditorView.outerDecorations.from(f),
 });
 
-// ---------- Feedback card ----------
+// ---------- Card ----------
 // Drawn on a CodeMirror layer (a sibling of the content, inside the scroller)
 // rather than as a widget in the text, so it floats over the following lines
 // without being clipped by Obsidian's `contain: paint` on block widgets.
 
-export interface Feedback {
-	kind: "ok" | "fixed";
-	title: string;
-	body: string;
+/** The card and the passage it belongs to; the range follows edits elsewhere in the note. */
+export interface CardState {
+	from: number;
+	to: number;
+	el: HTMLElement;
+	/** Closed, but can be shown again. */
+	hidden: boolean;
 }
 
-interface FeedbackState {
-	/** Document position the card hangs under (end of the reviewed passage). */
-	pos: number;
-	feedback: Feedback;
-}
+const setCard = StateEffect.define<CardState | null>();
 
-const setFeedback = StateEffect.define<FeedbackState | null>();
-
-const feedbackField = StateField.define<FeedbackState | null>({
+const cardField = StateField.define<CardState | null>({
 	create: () => null,
 	update(value, tr) {
-		for (const e of tr.effects) if (e.is(setFeedback)) return e.value;
-		if (value && tr.docChanged) return { pos: tr.changes.mapPos(value.pos, -1), feedback: value.feedback };
-		return value;
+		for (const e of tr.effects) if (e.is(setCard)) return e.value;
+		if (!value || !tr.docChanged) return value;
+		return { ...value, from: tr.changes.mapPos(value.from, 1), to: tr.changes.mapPos(value.to, -1) };
 	},
 });
 
-class FeedbackMarker implements LayerMarker {
+class CardMarker implements LayerMarker {
 	constructor(
 		readonly left: number,
 		readonly top: number,
 		readonly width: number,
-		readonly feedback: Feedback,
-		readonly view: EditorView,
+		readonly el: HTMLElement,
 	) {}
 
 	eq(other: LayerMarker): boolean {
-		return (
-			other instanceof FeedbackMarker &&
-			other.feedback === this.feedback &&
-			other.left === this.left &&
-			other.top === this.top &&
-			other.width === this.width
-		);
+		return other instanceof CardMarker && other.el === this.el && other.left === this.left && other.top === this.top && other.width === this.width;
 	}
 
 	draw(): HTMLElement {
-		const { kind, title, body } = this.feedback;
-		const card = createDiv({ cls: ["np-feedback", `np-feedback-${kind}`] });
-		card.createDiv({ cls: "np-feedback-title", text: title });
-		if (body) card.createDiv({ cls: "np-feedback-body", text: body });
-		const close = card.createEl("button", { cls: "np-feedback-close", text: "×", attr: { type: "button", "aria-label": t().close } });
-		// The scroller turns mousedown into cursor moves; keep clicks and text selection inside the card.
-		card.addEventListener("mousedown", (e) => e.stopPropagation());
-		close.addEventListener("mousedown", (e) => e.preventDefault());
-		close.addEventListener("click", (e) => {
-			e.preventDefault();
-			hideFeedback(this.view);
-		});
-		this.place(card);
-		return card;
+		this.place();
+		return this.el;
 	}
 
-	// Same card, new position: move it rather than redraw (keeps text selection and the entrance animation).
-	update(dom: HTMLElement, prev: LayerMarker): boolean {
-		if (!(prev instanceof FeedbackMarker) || prev.feedback !== this.feedback) return false;
-		this.place(dom);
+	// Same card, new position: move it rather than redraw (keeps text selection, focus and open sections).
+	update(_dom: HTMLElement, prev: LayerMarker): boolean {
+		if (!(prev instanceof CardMarker) || prev.el !== this.el) return false;
+		this.place();
 		return true;
 	}
 
-	private place(dom: HTMLElement) {
-		dom.style.left = `${this.left}px`;
-		dom.style.top = `${this.top}px`;
-		dom.style.width = `${this.width}px`;
+	private place() {
+		this.el.style.left = `${this.left}px`;
+		this.el.style.top = `${this.top}px`;
+		this.el.style.width = `${this.width}px`;
 	}
 }
 
-const feedbackLayer = layer({
+const cardLayer = layer({
 	above: true,
-	class: "np-feedback-layer",
+	class: "np-card-layer",
 	update: (u) =>
 		u.docChanged ||
 		u.geometryChanged ||
 		u.viewportChanged ||
-		u.startState.field(feedbackField) !== u.state.field(feedbackField),
+		u.startState.field(cardField) !== u.state.field(cardField),
 	markers(view) {
-		const state = view.state.field(feedbackField);
-		if (!state) return [];
-		const end = view.coordsAtPos(state.pos, -1);
+		const state = view.state.field(cardField);
+		if (!state || state.hidden) return [];
+		const end = view.coordsAtPos(state.to, -1);
 		if (!end) return [];
 		// Layer coordinates are relative to the scrolled document origin, as for CodeMirror's own markers.
 		const scroller = view.scrollDOM.getBoundingClientRect();
@@ -199,13 +179,7 @@ const feedbackLayer = layer({
 		const padLeft = parseFloat(cs.paddingLeft) || 0;
 		const padRight = parseFloat(cs.paddingRight) || 0;
 		return [
-			new FeedbackMarker(
-				content.left + padLeft - originLeft,
-				end.bottom - originTop + 8,
-				content.width - padLeft - padRight,
-				state.feedback,
-				view,
-			),
+			new CardMarker(content.left + padLeft - originLeft, end.bottom - originTop + 8, content.width - padLeft - padRight, state.el),
 		];
 	},
 });
@@ -242,7 +216,7 @@ const skipOnEscape = EditorView.domEventHandlers({
 	},
 });
 
-export const proofreaderExtension: Extension = [decoField, feedbackField, feedbackLayer, lockField, lockFilter, skipOnEscape];
+export const proofreaderExtension: Extension = [decoField, cardField, cardLayer, lockField, lockFilter, skipOnEscape];
 
 export function isAnimating(view: EditorView): boolean {
 	return controllers.has(view);
@@ -264,20 +238,37 @@ export function clearPending(view: EditorView) {
 	view.dispatch({ effects: clearGroup.of("pending") });
 }
 
-/** Shows the feedback card under the line containing `pos`; auto-hides after `ms` unless 0. */
-export function showFeedback(view: EditorView, pos: number, feedback: Feedback, ms: number) {
-	view.dispatch({ effects: setFeedback.of({ pos, feedback }) });
-	if (ms > 0) {
-		window.setTimeout(() => {
-			// Only hide our own card; a newer review may have replaced it.
-			if (view.state.field(feedbackField, false)?.feedback === feedback) hideFeedback(view);
-		}, ms);
+/** Shows `el` as the card under [from, to), replacing the note's previous card. */
+export function showCard(view: EditorView, from: number, to: number, el: HTMLElement) {
+	view.dispatch({ effects: setCard.of({ from, to, el, hidden: false }) });
+}
+
+export const cardState = (view: EditorView): CardState | null => view.state.field(cardField, false) ?? null;
+
+/** Closes the card but remembers it, or brings it back. */
+export function setCardHidden(view: EditorView, hidden: boolean) {
+	const state = cardState(view);
+	if (!state || state.hidden === hidden) return;
+	try {
+		view.dispatch({ effects: setCard.of({ ...state, hidden }) });
+	} catch {
+		// Editor closed.
 	}
 }
 
-export function hideFeedback(view: EditorView) {
+export interface ClaimMark {
+	from: number;
+	to: number;
+	/** The claim's number in the card, from 1. */
+	claim: number;
+	status: string;
+}
+
+/** Underlines claims in the passage, replacing earlier marks. */
+export function markClaims(view: EditorView, marks: ClaimMark[]) {
 	try {
-		view.dispatch({ effects: setFeedback.of(null) });
+		const decos = marks.map((m): DecoSpec => ({ from: m.from, to: m.to, group: "claim", cls: `np-claim is-${m.status}`, claim: m.claim }));
+		view.dispatch({ effects: [clearGroup.of("claim"), addDecos.of(decos)] });
 	} catch {
 		// Editor closed.
 	}

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 600" role="img" aria-labelledby="t d">
+  <title id="t">Veritas Howler</title>
+  <desc id="d">A note with a corrected number, joined by a yellow thread to the sentence in a source that proves it.</desc>
+  <style>
+    text { font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #1b1d22; }
+    .serif { font-family: Charter, "Iowan Old Style", Cambria, Georgia, "Times New Roman", serif; }
+  </style>
+  <defs>
+    <filter id="s" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#1b1d22" flood-opacity=".13"/></filter>
+    <clipPath id="c"><rect width="1280" height="600" rx="28"/></clipPath>
+  </defs>
+  <g clip-path="url(#c)">
+    <rect width="1280" height="600" fill="#e9ebef"/>
+
+    <!-- Name: the marker falls on the Latin word for truth. -->
+    <path d="M58 168 Q220 157 378 163 L384 240 Q220 250 63 245 Z" fill="#ffdd33"/>
+    <text x="76" y="230" font-size="88" font-weight="700" textLength="292" lengthAdjust="spacingAndGlyphs">Veritas</text>
+    <text x="76" y="326" font-size="88" font-weight="700" textLength="292" lengthAdjust="spacingAndGlyphs">Howler</text>
+    <g font-size="26" fill="#444a55">
+      <text x="80" y="396" style="fill:#444a55">Checks your notes against</text>
+      <text x="80" y="432" style="fill:#444a55">real sources, and marks</text>
+      <text x="80" y="468" style="fill:#444a55">the proof in yellow.</text>
+    </g>
+
+    <!-- The note -->
+    <g transform="rotate(-2 690 210)" filter="url(#s)">
+      <rect x="470" y="70" width="440" height="268" rx="14" fill="#fff"/>
+      <text x="502" y="118" font-size="24" font-weight="700">Microscopy notes</text>
+      <text x="502" y="166" font-size="20">The Rayleigh criterion says the</text>
+      <text x="502" y="200" font-size="20">smallest distance you can resolve</text>
+      <text x="502" y="234" font-size="20">is</text>
+      <text x="526" y="234" font-size="20" textLength="38" lengthAdjust="spacingAndGlyphs" style="fill:#8b919c">0.51</text>
+      <path d="M523 228h44" stroke="#d8453e" stroke-width="2.4"/>
+      <rect x="575" y="214" width="50" height="27" rx="4" fill="#e3e5e9"/>
+      <text x="581" y="234" font-size="20" font-weight="700" textLength="38" lengthAdjust="spacingAndGlyphs">0.61</text>
+      <text x="634" y="234" font-size="20">λ/NA.</text>
+      <path d="M502 246h182" stroke="#7c5cf0" stroke-width="2.6"/>
+      <rect x="502" y="276" width="352" height="9" rx="4.5" fill="#e9ebef"/>
+      <rect x="502" y="299" width="248" height="9" rx="4.5" fill="#e9ebef"/>
+    </g>
+
+    <!-- The source -->
+    <g transform="rotate(1.6 980 420)" filter="url(#s)">
+      <rect x="748" y="272" width="456" height="280" rx="6" fill="#fff"/>
+      <rect x="784" y="308" width="176" height="12" rx="6" fill="#b9bec8"/>
+      <rect x="784" y="340" width="384" height="8" rx="4" fill="#e3e5e9"/>
+      <rect x="784" y="360" width="366" height="8" rx="4" fill="#e3e5e9"/>
+      <rect x="784" y="380" width="300" height="8" rx="4" fill="#e3e5e9"/>
+      <path d="M778 402 Q980 396 1174 401 L1176 432 Q980 437 780 433 Z" fill="#ffdd33"/>
+      <text class="serif" x="786" y="425" font-size="21" textLength="380" lengthAdjust="spacingAndGlyphs">the Rayleigh criterion, r = 0.61 λ / NA</text>
+      <rect x="784" y="452" width="384" height="8" rx="4" fill="#e3e5e9"/>
+      <rect x="784" y="472" width="338" height="8" rx="4" fill="#e3e5e9"/>
+      <g>
+        <path d="M786 513l6 6 11-12" fill="none" stroke="#12924a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="812" y="519" font-size="18" style="fill:#12924a">Found word for word</text>
+      </g>
+    </g>
+
+    <!-- The thread from claim to proof -->
+    <path d="M686 238 C 748 232, 716 300, 700 340 C 684 382, 706 418, 776 414" fill="none" stroke="#f0c400" stroke-width="4.5" stroke-linecap="round"/>
+    <circle cx="686" cy="238" r="6.5" fill="#f0c400"/>
+  </g>
+</svg>

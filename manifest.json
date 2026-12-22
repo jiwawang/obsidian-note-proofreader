@@ -1,9 +1,9 @@
 {
   "id": "note-proofreader",
   "name": "Veritas Howler - Note Proofreader",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "minAppVersion": "1.13.0",
-  "description": "Fact-check a passage with an LLM (DeepSeek, Gemini, Claude...), keep your own wording, and get corrections written back in place with a particle animation plus a short teacher-style note.",
+  "description": "Fact-check a passage against real sources with Codex, Claude Code or an API key. Keeps your own wording, fixes only what is wrong, and highlights the evidence in web pages, tables and PDFs.",
   "author": "Jingwen Wang",
   "isDesktopOnly": false,
   "authorUrl": "https://github.com/jiwawang"

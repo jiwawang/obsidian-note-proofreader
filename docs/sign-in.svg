@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" role="img" aria-labelledby="t d">
+  <title id="t">Where your sign-in stays</title>
+  <desc id="d">The plugin sends the passage to Claude Code or Codex on your own computer. That app is signed in to your account. Your sign-in never reaches the plugin.</desc>
+  <style>
+    text { font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #1b1d22; }
+    .b { fill: #59606d; font-size: 18px; }
+    .h { font-size: 23px; font-weight: 700; }
+    .l { font-size: 17px; fill: #1b1d22; }
+  </style>
+  <rect width="1280" height="400" rx="28" fill="#e9ebef"/>
+  <rect x="40" y="70" width="838" height="290" rx="20" fill="none" stroke="#aab0bb" stroke-width="2.5" stroke-dasharray="8 8"/>
+  <text class="b" x="64" y="52">Your computer</text>
+  <text class="b" x="1000" y="52">Your account</text>
+
+  <rect x="76" y="120" width="272" height="190" rx="14" fill="#fff"/>
+  <text class="h" x="104" y="166">Veritas Howler</text>
+  <text class="b" x="104" y="202">Runs inside Obsidian.</text>
+  <text class="b" x="104" y="228">Never sees a password,</text>
+  <text class="b" x="104" y="254">token or sign-in page.</text>
+
+  <rect x="560" y="120" width="282" height="190" rx="14" fill="#fff"/>
+  <text class="h" x="588" y="166">Claude Code or Codex</text>
+  <text class="b" x="588" y="202">The official app, installed</text>
+  <text class="b" x="588" y="228">by you and not modified.</text>
+  <g transform="translate(588 250)">
+    <rect x="0" y="13" width="26" height="20" rx="4" fill="#1b1d22"/><path d="M5 13V8a8 8 0 0 1 16 0v5" fill="none" stroke="#1b1d22" stroke-width="3.4"/>
+    <text class="l" x="38" y="30">Your sign-in stays here</text>
+  </g>
+
+  <rect x="1000" y="120" width="224" height="190" rx="14" fill="#fff"/>
+  <text class="h" x="1028" y="166">Anthropic</text>
+  <text class="h" x="1028" y="196">or OpenAI</text>
+  <text class="b" x="1028" y="232">Uses your own plan</text>
+  <text class="b" x="1028" y="258">and its limits.</text>
+
+  <g stroke="#1b1d22" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M364 186H544M534 177l11 9-11 9"/><path d="M544 246H364M374 237l-11 9 11 9"/>
+    <path d="M858 216H984M974 207l11 9-11 9M868 207l-11 9 11 9"/>
+  </g>
+  <text class="l" x="454" y="172" text-anchor="middle">the passage</text>
+  <text class="l" x="454" y="274" text-anchor="middle">claims and sources</text>
+</svg>

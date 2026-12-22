@@ -82,16 +82,16 @@ body.np-hl-blue .np-changed {
 
 /* Changed text is written as ==highlight==; show highlights gray or light blue as chosen
    ("theme default" leaves the theme's own highlight colour alone). */
-.np-hl-gray .cm-highlight,
-.np-hl-gray .markdown-rendered mark,
-.np-hl-gray .markdown-preview-view mark {
+body.np-hl-gray .cm-s-obsidian span.cm-highlight,
+body.np-hl-gray .markdown-rendered mark,
+body.np-hl-gray .markdown-preview-view mark {
 	background-color: color-mix(in srgb, var(--text-normal) 13%, transparent);
 	color: inherit;
 }
 
-.np-hl-blue .cm-highlight,
-.np-hl-blue .markdown-rendered mark,
-.np-hl-blue .markdown-preview-view mark {
+body.np-hl-blue .cm-s-obsidian span.cm-highlight,
+body.np-hl-blue .markdown-rendered mark,
+body.np-hl-blue .markdown-preview-view mark {
 	background-color: rgba(110, 180, 255, 0.32);
 	color: inherit;
 }
@@ -128,124 +128,1040 @@ body.np-hl-blue .np-changed {
 	line-height: 1.5;
 }
 
-/* ---------- "Extra requirements" prompt ---------- */
+/* ---------- Shared ---------- */
 
-.np-extra-modal .np-extra-input {
-	width: 100%;
-	margin-block: 8px 12px;
+/* Highlighter yellow has one meaning everywhere: words the plugin itself found in the source. */
+body {
+	--np-marker: rgb(255 221 51);
+	--np-marker-fill: color-mix(in srgb, var(--np-marker) 58%, transparent);
 }
 
-.np-extra-modal .np-extra-hint {
+body.theme-dark {
+	--np-marker-fill: color-mix(in srgb, var(--np-marker) 27%, transparent);
+}
+
+.np-muted {
 	color: var(--text-muted);
-	font-size: var(--font-ui-smaller);
-	margin: 0 0 4px;
 }
 
-/* ---------- Feedback card: frosted glass floating under the passage ---------- */
+/* ---------- Claims underlined in the passage ---------- */
+
+.np-claim {
+	--np-claim-color: var(--text-faint);
+	text-decoration: underline;
+	text-decoration-color: var(--np-claim-color);
+	text-decoration-thickness: 1.5px;
+	text-underline-offset: 0.28em;
+	border-radius: 3px;
+	transition: background-color 150ms;
+}
+
+.np-claim.is-open { text-decoration-style: dotted; }
+.np-claim.is-supported { --np-claim-color: var(--color-green); }
+.np-claim.is-corrected { --np-claim-color: var(--interactive-accent); }
+.np-claim.is-disputed,
+.np-claim.is-unverified { --np-claim-color: var(--color-orange); }
+
+/* Pointing at a claim in the card picks it out in the passage. */
+[data-np-claim="1"] .np-claim[data-np-claim="1"],
+[data-np-claim="2"] .np-claim[data-np-claim="2"],
+[data-np-claim="3"] .np-claim[data-np-claim="3"],
+[data-np-claim="4"] .np-claim[data-np-claim="4"],
+[data-np-claim="5"] .np-claim[data-np-claim="5"],
+[data-np-claim="6"] .np-claim[data-np-claim="6"] {
+	background-color: color-mix(in srgb, var(--np-claim-color) 20%, transparent);
+}
+
+/* ---------- The card: frosted glass floating under the passage ---------- */
 
 /* A CodeMirror layer above the text; the card inside is absolutely positioned by the layer. */
-.np-feedback-layer {
+.np-card-layer {
 	z-index: 150;
 }
 
-.np-feedback {
+.np-card {
 	box-sizing: border-box;
-	padding: 12px 44px 12px 16px;
+	container-type: inline-size;
 	border-radius: 14px;
 	color: var(--text-normal);
+	font-family: var(--font-interface);
 	font-size: var(--font-ui-small, 13px);
-	line-height: 1.55;
+	line-height: 1.5;
 	white-space: normal;
 	user-select: text;
-	background-color: color-mix(in srgb, var(--background-primary) 62%, transparent);
+	background-color: color-mix(in srgb, var(--background-primary) 86%, transparent);
 	-webkit-backdrop-filter: blur(22px) saturate(170%);
 	backdrop-filter: blur(22px) saturate(170%);
 	border: 1px solid color-mix(in srgb, var(--text-normal) 12%, transparent);
 	box-shadow:
-		inset 0 1px 0 color-mix(in srgb, white 45%, transparent),
 		0 2px 6px rgba(0, 0, 0, 0.06),
-		0 14px 36px rgba(0, 0, 0, 0.12);
-	animation: np-feedback-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+		0 14px 36px rgba(0, 0, 0, 0.13);
+	animation: np-card-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* Specular sheen across the top edge. */
-.np-feedback::before {
-	content: "";
-	position: absolute;
-	inset: 0;
-	border-radius: inherit;
-	pointer-events: none;
-	background: linear-gradient(180deg, color-mix(in srgb, white 28%, transparent), transparent 45%);
-}
-
-.theme-dark .np-feedback,
-[data-theme="dark"] .np-feedback {
+.theme-dark .np-card {
 	box-shadow:
-		inset 0 1px 0 color-mix(in srgb, white 14%, transparent),
 		0 2px 6px rgba(0, 0, 0, 0.25),
-		0 14px 36px rgba(0, 0, 0, 0.4);
+		0 14px 36px rgba(0, 0, 0, 0.42);
 }
 
-.theme-dark .np-feedback::before,
-[data-theme="dark"] .np-feedback::before {
-	background: linear-gradient(180deg, color-mix(in srgb, white 9%, transparent), transparent 45%);
-}
-
-@keyframes np-feedback-in {
-	from { opacity: 0; transform: translateY(-6px) scale(0.98); }
+@keyframes np-card-in {
+	from { opacity: 0; transform: translateY(-6px) scale(0.985); }
 	to { opacity: 1; transform: none; }
 }
 
-.np-feedback-ok { --np-feedback-accent: var(--color-green); }
-.np-feedback-fixed { --np-feedback-accent: var(--interactive-accent); }
+.np-card-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 8px 8px 16px;
+	min-height: 28px;
+}
 
-.np-feedback-title {
-	position: relative;
+.np-card-title {
+	flex: 1;
+	min-width: 0;
 	font-weight: var(--font-semibold, 600);
-	margin-bottom: 3px;
 }
 
-.np-feedback-title::before {
-	content: "\2713";
-	display: inline-block;
-	margin-right: 6px;
-	color: var(--np-feedback-accent);
+/* While it works, the title carries the same shimmer as the passage. */
+.np-card.is-running .np-card-title {
+	color: transparent;
+	background: linear-gradient(90deg, var(--text-muted) 35%, var(--text-normal) 50%, var(--text-muted) 65%) 0 0 / 220% 100%;
+	-webkit-background-clip: text;
+	background-clip: text;
+	animation: np-shimmer 2s linear infinite;
 }
 
-.np-feedback-fixed .np-feedback-title::before {
-	content: "\270E";
+.np-card-buttons {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	flex: none;
+	max-width: 65%;
 }
 
-.np-feedback-body {
-	position: relative;
+.np-card:not(.is-running) .np-card-stop {
+	display: none;
+}
+
+.np-card-body {
+	padding: 0 16px 12px;
+	max-height: min(62vh, 640px);
+	overflow-y: auto;
+}
+
+.np-card-body > :empty,
+.np-trail.is-empty {
+	display: none;
+}
+
+.np-card-text {
 	white-space: pre-wrap;
+	margin-bottom: 10px;
+	text-wrap: pretty;
 }
 
-/* Round × in the top-right corner, itself a small glass disc. */
-.np-feedback-close {
-	position: absolute;
-	top: 10px;
-	right: 10px;
-	width: 24px;
-	height: 24px;
-	padding: 0;
-	border: 1px solid color-mix(in srgb, var(--text-normal) 10%, transparent);
-	border-radius: 50%;
-	background: color-mix(in srgb, var(--text-normal) 7%, transparent);
-	color: var(--text-muted);
-	font-size: 16px;
-	line-height: 22px;
-	text-align: center;
+.np-card-actions {
+	margin-top: 10px;
+}
+
+/* ---------- Claims ---------- */
+
+.np-claims {
+	margin: 0 -8px 6px;
+}
+
+.np-claim-row {
+	--np-status: var(--text-muted);
+	border-radius: 8px;
+}
+
+.np-claim-row.is-supported { --np-status: var(--color-green); }
+.np-claim-row.is-corrected { --np-status: var(--interactive-accent); }
+.np-claim-row.is-disputed,
+.np-claim-row.is-unverified,
+.np-claim-row.is-unbacked { --np-status: var(--color-orange); }
+.np-claim-row.is-waiting,
+.np-claim-row.is-checking { --np-status: var(--text-muted); }
+
+.np-claim-row > summary {
+	display: flex;
+	align-items: baseline;
+	gap: 9px;
+	padding: 5px 8px;
+	border-radius: 8px;
+	list-style: none;
 	cursor: pointer;
-	box-shadow: none;
-	transition: background-color 120ms, color 120ms;
 }
 
-.np-feedback-close:hover {
-	background: color-mix(in srgb, var(--text-normal) 14%, transparent);
+.np-claim-row > summary::-webkit-details-marker {
+	display: none;
+}
+
+.np-claim-row:not(.is-waiting) > summary:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.np-claim-row.is-waiting > summary {
+	cursor: default;
+}
+
+.np-claim-number {
+	flex: none;
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 18px;
+	text-align: center;
+	font-variant-numeric: tabular-nums;
+	color: var(--np-status);
+	background-color: color-mix(in srgb, var(--np-status) 16%, transparent);
+}
+
+.np-claim-row.is-waiting .np-claim-number,
+.np-claim-row.is-checking .np-claim-number {
+	animation: np-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes np-breathe {
+	50% { background-color: color-mix(in srgb, var(--np-status) 34%, transparent); }
+}
+
+.np-claim-text {
+	flex: 1;
+	min-width: 0;
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+}
+
+.np-claim-row[open] .np-claim-text {
+	-webkit-line-clamp: none;
+}
+
+.np-claim-status {
+	flex: none;
+	color: var(--np-status);
+	font-size: var(--font-ui-smaller, 12px);
+}
+
+.np-claim-body {
+	padding: 0 8px 10px 35px;
+}
+
+.np-claim-note {
+	color: var(--text-muted);
+	margin-bottom: 8px;
+	text-wrap: pretty;
+}
+
+.np-claim-warning {
+	margin-bottom: 8px;
+	padding: 7px 10px;
+	border-radius: 7px;
+	background-color: color-mix(in srgb, var(--color-orange) 13%, transparent);
+}
+
+/* ---------- Sources ---------- */
+
+.np-source {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 9px;
+	background-color: var(--background-primary);
+	overflow: hidden;
+}
+
+.np-source + .np-source {
+	margin-top: 8px;
+}
+
+a.np-source-head {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 7px 11px 0;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+	text-decoration: none;
+	background-image: none;
+}
+
+a.np-source-head::after {
+	display: none;
+}
+
+a.np-source-head:hover .np-source-title {
+	text-decoration: underline;
+}
+
+.np-source-icon,
+.np-step-icon,
+.np-verdict > :first-child,
+.np-save-pdf > :first-child,
+.np-in-use > :first-child {
+	display: inline-flex;
+	flex: none;
+	--icon-size: 14px;
+	--icon-stroke: 1.9px;
+}
+
+.np-source-title {
+	color: var(--text-normal);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.np-source-site {
+	flex: none;
+	max-width: 45%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The quote is somebody else's text, so it's set like a clipping rather than in the interface font. */
+.np-card blockquote.np-quote {
+	margin: 5px 11px 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--text-normal);
+	font-family: Charter, "Iowan Old Style", Cambria, Georgia, "Songti SC", "Source Han Serif SC", serif;
+	font-size: 15px;
+	font-style: normal;
+	line-height: 1.6;
+	text-wrap: pretty;
+}
+
+.np-card .np-quote mark {
+	color: inherit;
+	background: none;
+	border-radius: 2px;
+	-webkit-box-decoration-break: clone;
+	box-decoration-break: clone;
+}
+
+/* The marker is drawn across the quote once the plugin has found it on the page. */
+.np-card .np-source.is-exact .np-quote mark,
+.np-card .np-source.is-close .np-quote mark {
+	background: linear-gradient(var(--np-marker-fill), var(--np-marker-fill)) no-repeat 0 60% / 100% 86%;
+	animation: np-mark 700ms cubic-bezier(0.3, 0.6, 0.3, 1) backwards;
+}
+
+@keyframes np-mark {
+	from { background-size: 0 86%; }
+}
+
+.np-source.is-missing .np-quote {
+	color: var(--text-muted);
+}
+
+.np-source.has-picture .np-quote {
+	display: none;
+}
+
+/* A figure that already shows the quote, marked, makes the text and the lines around it redundant. */
+.np-card:not(.is-text-only) .np-source.has-marked-figure :is(.np-quote, .np-pdf-spot),
+.np-card.is-text-only :is(.np-figure, .np-charts) {
+	display: none;
+}
+
+.np-source-foot {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px 10px;
+	padding: 5px 11px 8px;
+	font-size: var(--font-ui-smaller, 12px);
+	min-height: 24px;
+}
+
+.np-verdict {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	color: var(--text-muted);
+}
+
+.np-source.is-exact .np-verdict,
+.np-source.is-close .np-verdict { color: var(--color-green); }
+.np-source.is-missing .np-verdict { color: var(--color-orange); }
+
+.np-source.is-checking .np-verdict svg {
+	animation: np-spin 1.2s linear infinite;
+}
+
+@keyframes np-spin {
+	to { transform: rotate(1turn); }
+}
+
+/* Pictures cut out of a source: the lines around a quote, or a figure. Paper stays white in
+   dark themes, like the page it is. */
+.np-pdf-spot:not(:empty),
+.np-figure:not(:empty) {
+	margin: 7px 11px 0;
+	animation: np-card-in 260ms ease-out;
+}
+
+.np-card button.np-picture {
+	display: block;
+	width: 100%;
+	height: auto;
+	padding: 0;
+	border: 0;
+	border-radius: 5px;
+	overflow: hidden;
+	background: white;
+	box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.1);
+	cursor: zoom-in;
+}
+
+.np-figure button.np-picture {
+	padding: 8px;
+}
+
+.np-figure :is(img, canvas) {
+	display: block;
+	max-width: 100%;
+	max-height: 340px;
+	margin: 0 auto;
+	object-fit: contain;
+}
+
+.np-picture-modal {
+	--dialog-width: min(1100px, 94vw);
+}
+
+.np-picture-modal .modal-content > * {
+	display: block;
+	max-width: 100%;
+	max-height: 78vh;
+	margin: 0 auto;
+	padding: 10px;
+	border-radius: 6px;
+	background: white;
+	object-fit: contain;
+}
+
+/* Lines above and below fade out rather than being cut through. */
+.np-pdf-spot canvas {
+	display: block;
+	width: 100%;
+	-webkit-mask-image: linear-gradient(transparent, black 14px, black calc(100% - 22px), transparent);
+	mask-image: linear-gradient(transparent, black 14px, black calc(100% - 22px), transparent);
+}
+
+.np-card button.np-save-pdf {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 24px;
+	padding: 0 9px;
+	font-size: var(--font-ui-smaller, 12px);
+}
+
+.np-figure-caption {
+	margin-top: 5px;
+	font-size: var(--font-ui-smaller, 12px);
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	overflow: hidden;
+}
+
+.np-card :is(.np-figure-caption, .np-chart) mark {
+	padding: 0 2px;
+	border-radius: 2px;
+	background-color: var(--np-marker-fill);
+	color: inherit;
+}
+
+/* ---------- Charts ---------- */
+
+.np-chart {
+	--np-c1: #257de0;
+	--np-c2: #f47230;
+	--np-c3: #00b894;
+	margin: 4px 0 12px;
+	padding: 10px 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 9px;
+	background-color: var(--background-primary);
+}
+
+.theme-dark .np-chart {
+	--np-c1: #338ced;
+	--np-c2: #e76624;
+	--np-c3: #00a888;
+}
+
+.np-series-1 { --np-series: var(--np-c1); }
+.np-series-2 { --np-series: var(--np-c2); }
+.np-series-3 { --np-series: var(--np-c3); }
+
+.np-chart-title {
+	margin-bottom: 6px;
+	font-weight: var(--font-semibold, 600);
+}
+
+.np-chart-title span {
+	margin-left: 8px;
+	color: var(--text-muted);
+	font-weight: var(--font-normal);
+}
+
+.np-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 14px;
+	margin-bottom: 8px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+}
+
+.np-legend span::before {
+	content: "";
+	display: inline-block;
+	width: 9px;
+	height: 9px;
+	margin-right: 6px;
+	border-radius: 50%;
+	background-color: var(--np-series);
+}
+
+.np-plot {
+	position: relative;
+}
+
+.np-plot svg {
+	display: block;
+	overflow: visible;
+}
+
+.np-plot text {
+	fill: var(--text-muted);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+
+.np-plot text.np-axis-name,
+.np-plot text.np-value {
+	fill: var(--text-normal);
+}
+
+.np-found-mark { fill: var(--np-marker-fill); }
+.np-mark { fill: var(--np-series); }
+.np-mark:hover { opacity: 0.85; }
+.np-line { fill: none; stroke: var(--np-series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.np-dot { fill: var(--np-series); stroke: var(--background-primary); stroke-width: 2; }
+.np-target { fill: transparent; }
+.np-grid { stroke: color-mix(in srgb, var(--text-normal) 10%, transparent); }
+.np-baseline { stroke: color-mix(in srgb, var(--text-normal) 28%, transparent); }
+
+/* A number that isn't on the page is drawn hollow. */
+.np-mark.is-missing { fill: color-mix(in srgb, var(--np-series) 14%, transparent); stroke: var(--np-series); }
+.np-dot.is-missing { fill: var(--background-primary); stroke: var(--np-series); }
+
+.np-chart-tip {
+	position: absolute;
+	z-index: 1;
+	display: none;
+	gap: 7px;
+	padding: 4px 8px;
+	border-radius: 6px;
+	background-color: var(--background-secondary);
+	box-shadow: var(--shadow-s);
+	font-size: var(--font-ui-smaller, 12px);
+	white-space: nowrap;
+	pointer-events: none;
+	transform: translate(0, -100%);
+}
+
+.np-chart-tip.is-shown { display: flex; }
+.np-chart-tip.is-left { transform: translate(-100%, -100%); }
+
+.np-chart-foot {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 2px 12px;
+	margin-top: 8px;
+	font-size: var(--font-ui-smaller, 12px);
+}
+
+.np-chart-foot .is-found { color: var(--color-green); }
+.np-chart-foot .is-partial { color: var(--color-orange); }
+
+.np-chart-table {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+}
+
+.np-chart-table table {
+	margin-top: 6px;
+	border-collapse: collapse;
+	font-variant-numeric: tabular-nums;
+}
+
+.np-chart-table :is(th, td) {
+	padding: 2px 14px 2px 0;
+	text-align: left;
+}
+
+/* ---------- The trail: what it did, step by step ---------- */
+
+.np-trail > summary {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+	cursor: pointer;
+	width: fit-content;
+}
+
+.np-trail > summary:hover {
 	color: var(--text-normal);
 }
 
+.np-trail ol {
+	list-style: none;
+	margin: 6px 0 0;
+	padding: 0;
+}
+
+.np-step {
+	position: relative;
+	display: flex;
+	gap: 9px;
+	margin: 0;
+	padding: 4px 0 4px 1px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+	line-height: 18px;
+	animation: np-step-in 240ms ease-out;
+}
+
+@keyframes np-step-in {
+	from { opacity: 0; transform: translateY(4px); }
+}
+
+.np-step-icon {
+	height: 18px;
+	align-items: center;
+	color: var(--text-faint);
+}
+
+/* A thread joins the steps. */
+.np-step:not(:last-child)::before {
+	content: "";
+	position: absolute;
+	left: 7.5px;
+	top: 22px;
+	bottom: -4px;
+	width: 1px;
+	background-color: var(--background-modifier-border);
+}
+
+.np-step-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.np-step-what {
+	color: var(--text-normal);
+}
+
+.np-step-detail {
+	margin-left: 7px;
+	color: var(--text-faint);
+}
+
+.np-step.is-active .np-step-icon {
+	color: var(--interactive-accent);
+	animation: np-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes np-pulse {
+	50% { opacity: 0.35; }
+}
+
+.np-step.is-failed .np-step-what {
+	color: var(--text-muted);
+	text-decoration: line-through;
+}
+
+/* While it runs, keep to the latest steps so the card doesn't grow down the page. */
+.np-card.is-running .np-step:nth-last-child(n + 6) {
+	display: none;
+}
+
+@container (max-width: 420px) {
+	.np-claim-row > summary { flex-wrap: wrap; }
+	.np-claim-text { flex-basis: calc(100% - 30px); }
+	.np-claim-status { margin-left: 27px; }
+	.np-claim-body { padding-left: 8px; }
+	.np-model-effort { display: none; }
+}
+
+/* ---------- Model button and picker ---------- */
+
+button.np-model-button {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	height: 26px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: 7px;
+	background: none;
+	box-shadow: none;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+	font-weight: var(--font-normal);
+	cursor: pointer;
+}
+
+button.np-model-button:hover {
+	background-color: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.np-model-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.np-model-effort {
+	flex: none;
+	color: var(--text-faint);
+}
+
+/* How much of the plan's tightest limit is used. */
+.np-ring {
+	--np-ring-color: var(--text-muted);
+	flex: none;
+	width: 13px;
+	height: 13px;
+	border-radius: 50%;
+	background: conic-gradient(var(--np-ring-color) var(--np-used), color-mix(in srgb, var(--text-normal) 16%, transparent) 0);
+	-webkit-mask: radial-gradient(circle, transparent 3.8px, black 4.3px);
+	mask: radial-gradient(circle, transparent 3.8px, black 4.3px);
+}
+
+.np-ring.is-high { --np-ring-color: var(--color-orange); }
+.np-ring.is-critical { --np-ring-color: var(--color-red); }
+
+.status-bar-item.np-status {
+	padding: 0;
+}
+
+.np-status button.np-model-button {
+	height: 100%;
+	font-size: inherit;
+	color: inherit;
+	border-radius: var(--radius-s);
+}
+
+.np-picker {
+	position: fixed;
+	z-index: var(--layer-menu, 65);
+	box-sizing: border-box;
+	width: 340px;
+	max-width: calc(100vw - 16px);
+	max-height: calc(100vh - 16px);
+	overflow-y: auto;
+	padding: 8px;
+	border: 1px solid var(--background-modifier-border-hover);
+	border-radius: 12px;
+	background-color: var(--background-secondary);
+	box-shadow: var(--shadow-l);
+	color: var(--text-normal);
+	font-family: var(--font-interface);
+	font-size: var(--font-ui-small, 13px);
+	animation: np-card-in 140ms ease-out;
+}
+
+.np-picker button {
+	box-shadow: none;
+	font-size: inherit;
+}
+
+.np-picker button:focus-visible,
+.np-card :is(button, summary, a):focus-visible,
+button.np-model-button:focus-visible {
+	outline: 2px solid var(--background-modifier-border-focus);
+	outline-offset: 1px;
+}
+
+.np-tabs {
+	display: flex;
+	gap: 2px;
+	padding: 2px;
+	border-radius: 8px;
+	background-color: var(--background-modifier-border);
+}
+
+.np-tabs button {
+	flex: 1;
+	height: 26px;
+	padding: 0 6px;
+	border-radius: 6px;
+	background: none;
+	color: var(--text-muted);
+	white-space: nowrap;
+}
+
+.np-tabs button.is-active {
+	background-color: var(--background-primary);
+	color: var(--text-normal);
+}
+
+.np-plan {
+	padding: 10px 8px 0;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+}
+
+/* One grid for all limits, so the bars start and end together. */
+.np-usage {
+	display: grid;
+	grid-template-columns: auto minmax(40px, 1fr) auto auto;
+	gap: 5px 9px;
+	padding: 6px 8px 8px;
+}
+
+.np-usage-row {
+	--np-bar: var(--text-muted);
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: subgrid;
+	align-items: center;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+	font-variant-numeric: tabular-nums;
+	line-height: 1.35;
+}
+
+.np-usage-row.is-high { --np-bar: var(--color-orange); }
+.np-usage-row.is-critical { --np-bar: var(--color-red); }
+
+.np-usage-bar {
+	height: 4px;
+	border-radius: 2px;
+	background-color: color-mix(in srgb, var(--text-normal) 12%, transparent);
+	overflow: hidden;
+}
+
+.np-usage-bar > div {
+	height: 100%;
+	min-width: 2px;
+	border-radius: 2px;
+	background-color: var(--np-bar);
+}
+
+.np-usage-percent {
+	color: var(--text-normal);
+}
+
+.np-models {
+	display: grid;
+	gap: 1px;
+	margin-top: 4px;
+}
+
+.np-picker button.np-model {
+	display: grid;
+	grid-template-columns: 100%;
+	justify-content: start;
+	justify-items: start;
+	gap: 1px;
+	width: 100%;
+	height: auto;
+	padding: 6px 8px 6px 26px;
+	border-radius: 7px;
+	background: none;
+	color: var(--text-normal);
+	text-align: left;
+	white-space: normal;
+	position: relative;
+}
+
+.np-picker button.np-model:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.np-picker button.np-model.is-active::before {
+	content: "";
+	position: absolute;
+	left: 10px;
+	top: 12px;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background-color: var(--interactive-accent);
+}
+
+.np-model-desc {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+	line-height: 1.35;
+}
+
+.np-picker button.np-more {
+	color: var(--text-muted);
+}
+
+/* Effort as a level that fills up, since each step includes the ones before it. */
+.np-effort {
+	margin: 8px 8px 6px;
+	padding-top: 10px;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.np-effort-label {
+	display: block;
+	margin-bottom: 6px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+}
+
+.np-effort-steps {
+	display: flex;
+	gap: 3px;
+}
+
+.np-picker .np-effort-steps button {
+	flex: 1 1 auto;
+	height: auto;
+	padding: 9px 2px 0;
+	border-radius: 3px;
+	background: linear-gradient(color-mix(in srgb, var(--text-normal) 13%, transparent) 0 0) no-repeat 0 0 / 100% 5px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+}
+
+.np-picker .np-effort-steps button.is-filled {
+	background-image: linear-gradient(var(--interactive-accent) 0 0);
+}
+
+.np-picker .np-effort-steps button:hover,
+.np-picker .np-effort-steps button.is-active {
+	color: var(--text-normal);
+}
+
+.np-picker-note {
+	display: grid;
+	justify-items: start;
+	gap: 8px;
+	padding: 14px 8px 8px;
+}
+
+.np-picker-foot {
+	padding: 8px 0 0;
+}
+
+.np-picker-foot button {
+	width: 100%;
+}
+
+.np-command {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	width: fit-content;
+	max-width: 100%;
+	padding: 2px 2px 2px 10px;
+	border-radius: 6px;
+	background-color: var(--background-modifier-form-field);
+}
+
+.np-command code {
+	user-select: all;
+	overflow-wrap: anywhere;
+}
+
+/* ---------- "Check with options" window ---------- */
+
+.np-check-modal .np-check-passage {
+	margin: 0 0 12px;
+	padding: 0 0 0 12px;
+	border-left: 2px solid var(--background-modifier-border-hover);
+	color: var(--text-muted);
+	max-height: 6.2em;
+	overflow: auto;
+	white-space: pre-wrap;
+}
+
+.np-check-modal .np-check-input {
+	width: 100%;
+	resize: vertical;
+}
+
+.np-check-modal .setting-item {
+	padding: 12px 0;
+	border: 0;
+}
+
+.np-check-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.np-check-foot button.np-model-button {
+	margin-left: -8px;
+	font-size: var(--font-ui-small, 13px);
+}
+
+/* ---------- Settings ---------- */
+
+.np-engine .setting-item-description > div:not(.np-usage) + :is(a, button, .np-command) {
+	margin-top: 6px;
+}
+
+.np-engine .setting-item-description > button {
+	display: block;
+	margin-top: 8px;
+}
+
+.np-engine .np-usage {
+	max-width: 400px;
+	padding: 8px 0 2px;
+}
+
+.np-engine:not(.is-active) .np-usage {
+	opacity: 0.75;
+}
+
+.np-in-use {
+	display: inline-flex;
+	white-space: nowrap;
+	align-items: center;
+	gap: 5px;
+	color: var(--text-accent);
+	font-size: var(--font-ui-small, 13px);
+}
+
+.np-badge {
+	margin-left: 8px;
+	padding: 1px 7px;
+	border-radius: 20px;
+	background-color: var(--background-modifier-border);
+	color: var(--text-muted);
+	font-size: 11px;
+	vertical-align: 1px;
+}
+
 @media (prefers-reduced-motion: reduce) {
-	.np-feedback { animation: none; }
+	.np-card,
+	.np-card *,
+	.np-picker { animation: none !important; }
+	.np-card.is-running .np-card-title { color: var(--text-muted); background: none; }
 }
